@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from telegram.ext import Application
+
+from app.config import Settings, get_settings
+from app.core.llm.client import GeminiClient
+from app.core.telegram.handler import UpdateProcessor
+from app.core.telegram.webhook import router as webhook_router
+from app.db import make_engine, make_session_factory
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("app")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = make_engine(settings.database_url)
+        # updater=None: tidak ada polling, update masuk lewat webhook
+        tg_app = Application.builder().token(settings.telegram_token).updater(None).build()
+        await tg_app.initialize()
+
+        app.state.bot = tg_app.bot
+        app.state.processor = UpdateProcessor(
+            bot=tg_app.bot,
+            session_factory=make_session_factory(engine),
+            llm=GeminiClient(
+                settings.gemini_api_key,
+                settings.gemini_model,
+                timeout_seconds=settings.llm_timeout_seconds,
+            ),
+            settings=settings,
+        )
+        try:
+            await tg_app.bot.set_webhook(
+                url=settings.webhook_url,
+                secret_token=settings.telegram_webhook_secret,
+                allowed_updates=["message"],
+                drop_pending_updates=False,
+            )
+            log.info("webhook di-set ke %s", settings.webhook_url)
+        except Exception:  # noqa: BLE001
+            # Jangan matikan app; /api/health tetap bisa dicek dan systemd log menunjukkan sebabnya
+            log.exception("set_webhook gagal")
+
+        try:
+            yield
+        finally:
+            await app.state.processor.drain()
+            await tg_app.shutdown()
+            await engine.dispose()
+
+    app = FastAPI(title="Personal Assistant", lifespan=lifespan)
+    app.state.settings = settings
+    app.include_router(webhook_router)
+
+    @app.get("/api/health")
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    return app
+
+
+def _build() -> FastAPI:
+    return create_app()
+
+
+# uvicorn app.main:app  (dijalankan dengan 1 worker)
+app = _build()

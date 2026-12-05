@@ -1,0 +1,21 @@
+[Unit]
+Description=Personal assistant backend (FastAPI + Telegram webhook)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=assistant
+Group=assistant
+WorkingDirectory=/srv/assistant/backend
+EnvironmentFile=/srv/assistant/.env
+# WAJIB --workers 1: scheduler (M2) akan jalan dobel kalau lebih dari 1 worker
+ExecStart=/srv/assistant/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=5
+# Catatan: NoNewPrivileges sengaja tidak diset, modul Ops (M5) butuh sudo terbatas.
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
