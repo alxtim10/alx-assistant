@@ -1,0 +1,44 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# .env ada di root repo (backend/app/config.py -> parents[2]).
+# Di VPS, systemd juga memuatnya lewat EnvironmentFile; env var menang atas file.
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # Wajib: app gagal start kalau kosong/tidak ada
+    telegram_token: str = Field(min_length=1)
+    telegram_webhook_secret: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_-]{1,256}$")
+    allowed_telegram_id: int
+    gemini_api_key: str = Field(min_length=1)
+    database_url: str = Field(min_length=1)
+
+    # Opsional di M0
+    database_url_ro: str | None = None
+    session_secret: str | None = None
+
+    gemini_model: str = "gemini-3.8-flash"
+    public_base_url: str = "https://assistant.alxtim.my.id"
+    bot_name: str = "Xander"
+
+    # Perilaku LLM / konteks
+    context_messages: int = 20
+    llm_max_rounds: int = 5
+    llm_timeout_seconds: float = 30.0
+
+    @property
+    def webhook_url(self) -> str:
+        return f"{self.public_base_url.rstrip('/')}/tg/webhook"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]
