@@ -65,9 +65,13 @@ def dump_database(database_url: str, output_path: Path) -> None:
 
 
 def encrypt_file(src: Path, dst: Path, passphrase: str) -> None:
+    gnupg_home = dst.parent / "gnupg"
+    gnupg_home.mkdir(mode=0o700, exist_ok=True)
     proc = subprocess.run(
         [
             "gpg",
+            "--homedir",
+            str(gnupg_home),
             "--symmetric",
             "--batch",
             "--yes",

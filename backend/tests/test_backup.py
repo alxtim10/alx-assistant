@@ -79,9 +79,9 @@ def test_run_backup_full_flow(tmp_path: Path, monkeypatch):
     assert all("supersecret" not in arg for arg in pg_cmd)
     assert pg_env["PGPASSWORD"] == "supersecret"
 
-    # Passphrase GPG lewat stdin, bukan argumen CLI
+    # Passphrase GPG lewat stdin, bukan argumen CLI; pakai --homedir temp (aman dengan ProtectHome=true)
     gpg_cmd, _, gpg_in = calls[1]
-    assert gpg_cmd[0] == "gpg" and "AES256" in gpg_cmd
+    assert gpg_cmd[0] == "gpg" and "AES256" in gpg_cmd and "--homedir" in gpg_cmd
     assert all("my-passphrase" not in arg for arg in gpg_cmd)
     assert gpg_in == b"my-passphrase"
 
