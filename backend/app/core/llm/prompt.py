@@ -24,12 +24,15 @@ def build_system_prompt(
     modules: list[Module],
     now: datetime | None = None,
     user_facts: str = "(none yet)",
+    prompts: list[str] | None = None,
 ) -> str:
+    """`prompts`: potongan prompt modul yang sudah dirender (mis. dari DB). Kalau None,
+    dipakai Module.prompt apa adanya."""
     now = (now or datetime.now(TZ)).astimezone(TZ)
     parts = [
         CORE_PROMPT.format(
             name=bot_name, now=now.strftime("%A, %Y-%m-%d %H:%M"), user_facts=user_facts
         )
     ]
-    parts.extend(collect_prompts(modules))
+    parts.extend(prompts if prompts is not None else collect_prompts(modules))
     return "\n".join(parts)

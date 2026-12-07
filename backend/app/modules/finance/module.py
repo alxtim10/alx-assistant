@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import APIRouter
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.contracts import Module
+from app.modules.finance import service as svc
+from app.modules.finance.commands import COMMANDS, HELP_LINES, on_callback
+from app.modules.finance.render import PREFIX
+from app.modules.finance.tools import TOOLS
+
+PROMPT_TEMPLATE = (Path(__file__).parent / "prompt.md").read_text(encoding="utf-8")
+
+
+def _account_line(a) -> str:
+    bits = [a.type]
+    if a.aliases:
+        bits.append("alias: " + "/".join(a.aliases))
+    if a.is_default:
+        bits.append("DEFAULT")
+    if not a.track_balance:
+        bits.append("saldo tidak dilacak")
+    return f"{a.name} ({', '.join(bits)})"
+
+
+async def build_prompt(session: AsyncSession) -> str:
+    accounts = await svc.load_accounts(session)
+    cats = await svc.load_categories(session)
+    default = next((a.name for a in accounts if a.is_default), "(belum ada)")
+    values = {
+        "{default_account}": default,
+        "{payday}": str(await svc.get_payday(session)),
+        "{accounts}": "; ".join(_account_line(a) for a in accounts) or "(belum ada, jalankan seed)",
+        "{categories_expense}": svc.category_listing(cats, "expense") or "(belum ada)",
+        "{categories_income}": svc.category_listing(cats, "income") or "(belum ada)",
+    }
+    out = PROMPT_TEMPLATE
+    for k, v in values.items():
+        out = out.replace(k, v)
+    return out
+
+
+def build_module() -> Module:
+    return Module(
+        name="finance",
+        prompt=PROMPT_TEMPLATE,
+        tools=list(TOOLS),
+        commands=dict(COMMANDS),
+        jobs=[],  # recap & reminder jatuh tempo: M2
+        api=APIRouter(),  # endpoint dashboard: M4
+        prompt_builder=build_prompt,
+        callbacks={PREFIX: on_callback},
+        help_lines=list(HELP_LINES),
+    )

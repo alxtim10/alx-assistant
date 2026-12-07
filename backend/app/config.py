@@ -26,8 +26,15 @@ class Settings(BaseSettings):
     session_secret: str | None = None
 
     gemini_model: str = "gemini-3.8-flash"
+    # minimal (default) | low | medium | high | default (bawaan model). Minimal = tercepat.
+    gemini_thinking: str = "minimal"
     public_base_url: str = "https://assistant.alxtim.my.id"
     bot_name: str = "Xander"
+
+    # Backup harian (app.backup). Passphrase wajib saat backup jalan; jangan pernah di-log.
+    backup_passphrase: str | None = None
+    backup_dir: str = "/srv/assistant-backups"
+    backup_retention_days: int = 14
 
     # Perilaku LLM / konteks
     context_messages: int = 20

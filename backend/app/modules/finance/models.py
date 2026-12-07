@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.memory.models import PK
+from app.db import Base
+
+# TEXT[] di Postgres; JSON di SQLite (hanya untuk test M0 yang memakai create_all)
+TEXT_ARRAY = ARRAY(Text()).with_variant(JSON(), "sqlite")
+
+ACCOUNT_TYPES = ("cash", "bank", "ewallet", "investment", "credit_card", "paylater", "loan")
+DEBT_TYPES = ("paylater", "loan")  # saldo negatif = utang berjalan
+TXN_TYPES = ("expense", "income", "transfer", "adjustment")
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    type: Mapped[str] = mapped_column(String(16))
+    opening_balance: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    opening_balance_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    aliases: Mapped[list[str]] = mapped_column(TEXT_ARRAY, default=list)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    track_balance: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    credit_limit: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    statement_day: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    due_day: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "type IN ('cash','bank','ewallet','investment','credit_card','paylater','loan')",
+            name="ck_accounts_type",
+        ),
+        Index(
+            "uq_accounts_one_default", "is_default", unique=True,
+            postgresql_where=text("is_default"), sqlite_where=text("is_default"),
+        ),  # fmt: skip
+    )
+
+
+class Category(Base):
+    __tablename__ = "categories"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(8))
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"), nullable=True)
+    icon: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('expense','income')", name="ck_categories_kind"),
+        UniqueConstraint("kind", "parent_id", "name", name="uq_categories_path"),
+    )
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    type: Mapped[str] = mapped_column(String(12))
+    amount: Mapped[int] = mapped_column(BigInteger)  # rupiah, selalu > 0
+    # +1/-1, hanya untuk adjustment (amount harus positif)
+    adjust_sign: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    to_account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id"), nullable=True)
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    merchant: Mapped[str | None] = mapped_column(Text, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source: Mapped[str] = mapped_column(String(12), default="telegram", server_default="telegram")
+    message_id: Mapped[int | None] = mapped_column(PK, nullable=True)  # messages.id
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_transactions_amount_positive"),
+        CheckConstraint(
+            "type IN ('expense','income','transfer','adjustment')", name="ck_transactions_type"
+        ),
+        CheckConstraint(
+            "(type = 'transfer' AND to_account_id IS NOT NULL AND to_account_id <> account_id)"
+            " OR (type <> 'transfer' AND to_account_id IS NULL)",
+            name="ck_transactions_transfer_shape",
+        ),
+        CheckConstraint(
+            "(type = 'adjustment' AND adjust_sign IN (-1, 1))"
+            " OR (type <> 'adjustment' AND adjust_sign IS NULL)",
+            name="ck_transactions_adjust_sign",
+        ),
+        Index("ix_transactions_occurred_at", "occurred_at"),
+        Index("ix_transactions_account", "account_id"),
+        Index("ix_transactions_to_account", "to_account_id"),
+    )
+
+
+class InstallmentPlan(Base):
+    __tablename__ = "installment_plans"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    description: Mapped[str] = mapped_column(String(128))
+    principal: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tenor_months: Mapped[int] = mapped_column()
+    monthly_amount: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    monthly_fee: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    first_due_date: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "description", name="uq_installment_plans_key"),
+        CheckConstraint("status IN ('active','paid','cancelled')", name="ck_installment_status"),
+    )
+
+
+class InstallmentSchedule(Base):
+    __tablename__ = "installment_schedule"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("installment_plans.id", ondelete="CASCADE"))
+    due_date: Mapped[date] = mapped_column(Date)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    paid_txn_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id"), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("plan_id", "due_date", name="uq_installment_schedule_due"),
+        CheckConstraint("amount >= 0", name="ck_installment_schedule_amount"),
+    )
+
+
+class FinanceSetting(Base):
+    """Key/value kecil: payday_day, start_date (dari seed)."""
+
+    __tablename__ = "finance_settings"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(String(64))

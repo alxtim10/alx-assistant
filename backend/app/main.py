@@ -14,6 +14,9 @@ from app.core.telegram.webhook import router as webhook_router
 from app.db import make_engine, make_session_factory
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# httpx mencatat URL request di level INFO, dan URL Telegram memuat token bot
+for _noisy in ("httpx", "httpcore"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 log = logging.getLogger("app")
 
 
@@ -35,6 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 settings.gemini_api_key,
                 settings.gemini_model,
                 timeout_seconds=settings.llm_timeout_seconds,
+                thinking=settings.gemini_thinking,
             ),
             settings=settings,
         )
@@ -42,7 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await tg_app.bot.set_webhook(
                 url=settings.webhook_url,
                 secret_token=settings.telegram_webhook_secret,
-                allowed_updates=["message"],
+                allowed_updates=["message", "callback_query"],
                 drop_pending_updates=False,
             )
             log.info("webhook di-set ke %s", settings.webhook_url)

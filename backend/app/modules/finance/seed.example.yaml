@@ -1,0 +1,77 @@
+# Template seed Finance (masuk git; semua angka 0).
+# Salin jadi seed.local.yaml (di-.gitignore) lalu isi angka asli. JANGAN commit saldo asli.
+#
+#   cp seed.example.yaml seed.local.yaml
+#   uv run --no-dev python -m app.modules.finance.seed
+#
+# Aman dijalankan ulang: saldo awal yang sudah tersimpan tidak ditimpa
+# (pakai --reset-opening kalau memang mau), cicilan yang sudah ada dilewati.
+
+# Tanggal saldo awal berlaku (awal hari, WIB). Transaksi sebelum tanggal ini
+# tidak dihitung ke saldo. Isi dengan tanggal kamu mengambil angka saldo.
+start_date: 2026-12-08
+payday_day: 25              # tanggal gajian; siklus bulanan 25 s.d. 24
+
+accounts:
+  - { name: Mandiri,    type: bank,       opening_balance: 0, aliases: [mandiri, livin], default: true }
+  - { name: BCA,        type: bank,       opening_balance: 0, aliases: [bca] }
+  - { name: Seabank,    type: bank,       opening_balance: 0, aliases: [seabank, sea] }
+  - { name: Cash,       type: cash,       opening_balance: 0, aliases: [cash, tunai] }
+  - { name: GoPay,      type: ewallet,    opening_balance: 0, aliases: [gopay, gojek] }
+  - { name: OVO,        type: ewallet,    opening_balance: 0, aliases: [ovo] }
+  - { name: Dana,       type: ewallet,    opening_balance: 0, aliases: [dana] }
+  - { name: Bibit,      type: investment, opening_balance: 0, aliases: [bibit, reksadana] }
+  - { name: Tokocrypto, type: investment, opening_balance: 0, aliases: [toko, tokocrypto] }
+
+  # Utang: sisa tagihan sebagai angka NEGATIF (mis. -1200000)
+  # Kartu kredit: track_balance false -> belanja tercatat, saldo tidak masuk /balance & net worth
+  - { name: Credit Card, type: credit_card, opening_balance: 0, aliases: [cc, kartu kredit], track_balance: false }
+  - { name: SPayLater,   type: paylater,    opening_balance: 0, aliases: [spaylater, spay, shopeepay later], credit_limit: 0, due_day: 0 }
+  - { name: SPinjam,     type: loan,        opening_balance: 0, aliases: [spinjam] }
+  - { name: Indodana,    type: loan,        opening_balance: 0, aliases: [indodana] }
+
+categories:
+  expense:
+    - Food
+    - Jajan
+    - Groceries
+    - Transport
+    - name: Car (EV)
+      children: [Charging, Maintenance, Insurance, Tax/STNK, Parking & Toll]
+    - name: Rent & Bills
+      children: [Rent, Electricity, Water, Internet, Phone credit/data]
+    - Subscriptions
+    - Shopping
+    - Entertainment
+    - Health
+    - Education
+    - Personal Care
+    - Gifts
+    - Charity
+    - Travel
+    - Fees & Interest
+    - Misc
+  income:
+    - Salary
+    - Freelance/Side Income
+    - Bonus
+    - Refund & Cashback
+    - Investment Returns
+    - Other
+
+# Cicilan yang sedang berjalan (hapus contoh kalau tidak ada)
+installments:
+  # (a) Nominal tetap: next_due = pembayaran berikutnya, remaining = sisa kali bayar
+  - account: Indodana
+    description: "Indodana 15jt"
+    principal: 15000000
+    monthly_amount: 0
+    next_due: 2027-01-04
+    remaining: 0
+
+  # (b) Nominal berbeda tiap bulan: jadwal eksplisit per tagihan
+  - account: SPayLater
+    description: "SPayLater (gabungan)"
+    schedule:
+      - { due: 2027-01-11, amount: 0 }
+      - { due: 2027-02-11, amount: 0 }

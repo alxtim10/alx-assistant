@@ -10,8 +10,13 @@ def parse_command(text: str) -> str:
     return first.lstrip("/").split("@", 1)[0].lower()
 
 
-def run_command(name: str, bot_name: str) -> str:
+def run_command(name: str, bot_name: str, help_lines: list[str] | None = None) -> str:
     if name in ("start", "help"):
+        if help_lines:
+            return (
+                f"Halo, aku {bot_name}. Ngobrol aja seperti biasa, mis. 'nasgor 20k'.\n"
+                "Perintah:\n" + "\n".join(help_lines)
+            )
         return (
             f"Halo, aku {bot_name}. Ngobrol aja seperti biasa.\n"
             "Untuk saat ini aku baru bisa mengobrol; fitur lain (keuangan, reminder, "

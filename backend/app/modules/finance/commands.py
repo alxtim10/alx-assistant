@@ -1,0 +1,195 @@
+"""Slash command Finance (tanpa LLM) dan handler tombol inline (prefix `fin`)."""
+from __future__ import annotations
+
+import uuid
+from sqlalchemy import select
+
+from app.core.audit.models import AuditLog
+from app.core.contracts import (
+    CallbackContext,
+    CallbackResult,
+    CommandContext,
+    Reply,
+)
+from app.modules.finance import render
+from app.modules.finance import service as svc
+from app.modules.finance.fmt import rupiah
+from app.modules.finance.models import Transaction
+from app.modules.finance.periods import resolve_period
+
+# --------------------------------------------------------------------------- commands
+
+
+async def cmd_today(ctx: CommandContext) -> Reply:
+    period = resolve_period("today", ctx.now, await svc.get_payday(ctx.session))
+    _, rows = await svc.list_transactions(ctx.session, "today", ctx.now, limit=50)
+    names = await render.load_names(ctx.session)
+    spent = sum(t.amount for t in rows if t.type == "expense")
+    earned = sum(t.amount for t in rows if t.type == "income")
+    if not rows:
+        return Reply(f"📆 {period.label}\nBelum ada transaksi hari ini.")
+    lines = [f"📆 {period.label}"]
+    lines += [render.txn_row(t, names) for t in rows]
+    lines.append(f"\nPengeluaran: {rupiah(spent)}")
+    if earned:
+        lines.append(f"Pemasukan: {rupiah(earned)}")
+    return Reply("\n".join(lines))
+
+
+async def cmd_month(ctx: CommandContext) -> Reply:
+    exp = await svc.summarize(ctx.session, "this_cycle", ctx.now, type="expense")
+    inc = await svc.summarize(ctx.session, "this_cycle", ctx.now, type="income")
+    text = render.summary_text(exp)
+    if inc.count:
+        text += f"\n\nPemasukan: {rupiah(inc.total)} ({inc.count} transaksi)"
+        text += f"\nSelisih: {rupiah(inc.total - exp.total)}"
+    return Reply(text)
+
+
+async def cmd_balance(ctx: CommandContext) -> Reply:
+    return Reply(render.balance_text(await svc.get_balances(ctx.session)))
+
+
+async def cmd_cicilan(ctx: CommandContext) -> Reply:
+    return Reply(render.installments_text(await svc.list_installments(ctx.session)))
+
+
+async def cmd_undo(ctx: CommandContext) -> Reply:
+    res = await svc.undo_batch(ctx.session, None, now=ctx.now)
+    if res is None:
+        return Reply("Tidak ada aksi yang bisa dibatalkan.")
+    await ctx.session.commit()
+    return Reply(render.undone_text(res, await render.load_names(ctx.session)))
+
+
+COMMANDS = {
+    "today": cmd_today,
+    "month": cmd_month,
+    "balance": cmd_balance,
+    "cicilan": cmd_cicilan,
+    "undo": cmd_undo,
+}
+
+HELP_LINES = [
+    "/today – transaksi hari ini",
+    "/month – ringkasan siklus gajian berjalan",
+    "/balance – saldo, utang, net worth",
+    "/cicilan – cicilan aktif + proyeksi",
+    "/undo – batalkan aksi terakhir",
+]
+
+# --------------------------------------------------------------------------- tombol
+
+
+async def _creation_batch(ctx: CallbackContext, txn_id: int) -> uuid.UUID | None:
+    return await ctx.session.scalar(
+        select(AuditLog.batch_id).where(
+            AuditLog.entity == "transaction", AuditLog.entity_id == txn_id,
+            AuditLog.action == "create",
+        ).order_by(AuditLog.id.desc()).limit(1)
+    )  # fmt: skip
+
+
+async def _card_for(ctx: CallbackContext, t: Transaction, *, prefix: str | None = None) -> Reply:
+    names = await render.load_names(ctx.session)
+    text = render.single_card_text(t, names, ctx.now, prefix=prefix or "")
+    batch = await _creation_batch(ctx, t.id)
+    buttons = render.single_buttons(t, batch) if batch else []
+    return Reply(text, buttons)
+
+
+async def _on_undo(ctx: CallbackContext) -> CallbackResult:
+    try:
+        batch = uuid.UUID(hex=ctx.parts[1])
+    except (IndexError, ValueError):
+        return CallbackResult(answer="Tombol tidak valid")
+    res = await svc.undo_batch(ctx.session, batch, now=ctx.now)
+    if res is None:
+        return CallbackResult(answer="Sudah dibatalkan sebelumnya")
+    await ctx.session.commit()
+    names = await render.load_names(ctx.session)
+    return CallbackResult(answer="Dibatalkan", edit=Reply(render.undone_text(res, names)))
+
+
+async def _on_edit(ctx: CallbackContext) -> CallbackResult:
+    txn_id = int(ctx.parts[1])
+    t = await svc.get_transaction(ctx.session, txn_id)
+    return CallbackResult(
+        answer="Balas pesan berikutnya",
+        send=Reply(
+            f"✏️ Balas pesan ini dengan koreksi untuk #{t.id} "
+            "(mis. 'ganti jadi 25k', 'pindah ke BCA').",
+            force_reply=True,
+        ),
+    )
+
+
+def _cat_buttons(cats, kind: str, txn_id: int, parent_id: int | None) -> list[list[tuple[str, str]]]:
+    rows: list[list[tuple[str, str]]] = []
+    items = [c for c in cats if c.kind == kind and c.parent_id == parent_id]
+    for c in items:
+        has_kids = any(x.parent_id == c.id for x in cats)
+        data = render.cb("cc", txn_id, c.id) if has_kids and parent_id is None else render.cb("cs", txn_id, c.id)
+        rows.append([(f"{c.name} ›" if has_kids and parent_id is None else c.name, data)])
+    pair = [rows[i][0] for i in range(len(rows))]
+    return [pair[i : i + 2] for i in range(0, len(pair), 2)]
+
+
+async def _on_category(ctx: CallbackContext) -> CallbackResult:
+    txn_id = int(ctx.parts[1])
+    t = await svc.get_transaction(ctx.session, txn_id)
+    cats = await svc.load_categories(ctx.session)
+    buttons = _cat_buttons(cats, t.type, txn_id, None)
+    return CallbackResult(edit=Reply(f"🏷 Pilih kategori untuk #{t.id}:", buttons))
+
+
+async def _on_category_children(ctx: CallbackContext) -> CallbackResult:
+    txn_id, root_id = int(ctx.parts[1]), int(ctx.parts[2])
+    t = await svc.get_transaction(ctx.session, txn_id)
+    cats = await svc.load_categories(ctx.session)
+    root = next(c for c in cats if c.id == root_id)
+    buttons = _cat_buttons(cats, t.type, txn_id, root_id)
+    buttons.append([(f"Pakai {root.name}", render.cb("cs", txn_id, root_id))])
+    return CallbackResult(edit=Reply(f"🏷 {root.name} › ... untuk #{t.id}:", buttons))
+
+
+async def _on_category_set(ctx: CallbackContext) -> CallbackResult:
+    txn_id, cat_id = int(ctx.parts[1]), int(ctx.parts[2])
+    t = await svc.set_category(ctx.session, txn_id, cat_id, now=ctx.now)
+    await ctx.session.commit()
+    return CallbackResult(answer="Kategori diubah", edit=await _card_for(ctx, t, prefix="✏️"))
+
+
+async def _on_pay(ctx: CallbackContext) -> CallbackResult:
+    txn_id, sched_id = int(ctx.parts[1]), int(ctx.parts[2])
+    out = await svc.link_schedule(ctx.session, sched_id, txn_id)
+    await ctx.session.commit()
+    batch = await _creation_batch(ctx, txn_id)
+    base = (ctx.message_text or "").split("\n❓")[0]
+    note = f"✔ {out.plan_desc} · tagihan {render.mon_year(out.due)} lunas (sisa {out.remaining}×)"
+    buttons = [[("↩️ Undo", render.cb("u", batch.hex))]] if batch else []
+    return CallbackResult(answer="Ditandai lunas", edit=Reply(f"{base}\n{note}", buttons))
+
+
+CALLBACK_ROUTES = {
+    "u": _on_undo,
+    "e": _on_edit,
+    "c": _on_category,
+    "cc": _on_category_children,
+    "cs": _on_category_set,
+    "pay": _on_pay,
+}
+
+
+async def on_callback(ctx: CallbackContext) -> CallbackResult:
+    fn = CALLBACK_ROUTES.get(ctx.parts[0]) if ctx.parts else None
+    if fn is None:
+        return CallbackResult(answer="Tombol tidak dikenal")
+    try:
+        return await fn(ctx)
+    except svc.FinanceError as exc:
+        await ctx.session.rollback()
+        return CallbackResult(answer=str(exc)[:190])
+    except (ValueError, IndexError):
+        return CallbackResult(answer="Tombol tidak valid")
+

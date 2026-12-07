@@ -1,52 +1,26 @@
-"""Kontrak Module dan Tool (sesuai PRD) + daftar modul aktif.
+"""Daftar modul aktif + helper. Tipe kontrak ada di app.core.contracts (di-re-export di sini).
 
-M0 belum punya modul: ACTIVE_MODULES kosong. Modul baru cukup didaftarkan di sini.
+Modul baru cukup didaftarkan di ACTIVE_MODULES.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from fastapi import APIRouter
-from pydantic import BaseModel
-from telegram.ext import CommandHandler
+from app.core.contracts import (  # noqa: F401  (re-export)
+    Buttons,
+    CallbackContext,
+    CallbackResult,
+    CommandContext,
+    JobSpec,
+    Module,
+    Reply,
+    Tool,
+    ToolContext,
+    ToolResult,
+)
+from app.modules.finance.module import build_module as _build_finance
 
-
-@dataclass
-class ToolResult:
-    ok: bool
-    data: Any = None
-    message: str = ""
-
-
-@dataclass
-class JobSpec:
-    name: str
-    cron: str  # ekspresi cron, zona waktu Asia/Jakarta
-    handler: Callable[..., Awaitable[None]]
-
-
-@dataclass
-class Tool:
-    name: str
-    description: str
-    args: type[BaseModel]  # Pydantic -> JSON schema untuk LLM
-    handler: Callable[..., Awaitable[ToolResult]]
-    destructive: bool = False  # True -> lewat pending_actions + tombol
-
-
-@dataclass
-class Module:
-    name: str
-    prompt: str  # isi prompt.md modul
-    tools: list[Tool]
-    commands: dict[str, CommandHandler]  # /today, /balance, ...
-    jobs: list[JobSpec]  # recap, purge trash, backup, ...
-    api: APIRouter  # endpoint dashboard
-
-
-ACTIVE_MODULES: list[Module] = []
+ACTIVE_MODULES: list[Module] = [_build_finance()]
 
 
 def collect_tools(modules: list[Module]) -> list[Tool]:
@@ -57,5 +31,29 @@ def collect_prompts(modules: list[Module]) -> list[str]:
     return [m.prompt for m in modules if m.prompt.strip()]
 
 
+async def collect_dynamic_prompts(session: AsyncSession, modules: list[Module]) -> list[str]:
+    """Prompt tiap modul; yang punya prompt_builder diisi dari DB."""
+    out: list[str] = []
+    for m in modules:
+        text = await m.prompt_builder(session) if m.prompt_builder else m.prompt
+        if text.strip():
+            out.append(text)
+    return out
+
+
 def find_tool(modules: list[Module], name: str) -> Tool | None:
     return next((t for t in collect_tools(modules) if t.name == name), None)
+
+
+def find_command(modules: list[Module], name: str):
+    for m in modules:
+        if name in m.commands:
+            return m.commands[name]
+    return None
+
+
+def find_callback(modules: list[Module], prefix: str):
+    for m in modules:
+        if prefix in m.callbacks:
+            return m.callbacks[prefix]
+    return None

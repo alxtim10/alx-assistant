@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily encrypted Postgres backup for Personal Assistant
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=assistant
+Group=assistant
+WorkingDirectory=/srv/assistant/backend
+EnvironmentFile=/srv/assistant/.env
+ExecStart=/srv/assistant/backend/.venv/bin/python -m app.backup
+ProtectHome=true
+PrivateTmp=true

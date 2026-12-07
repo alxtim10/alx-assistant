@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
+from collections.abc import Callable
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from telegram import Update
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 
 from app.config import Settings
@@ -13,11 +16,22 @@ from app.core import registry
 from app.core.llm.client import LLMClient, LLMError
 from app.core.llm.loop import run_llm_loop
 from app.core.llm.prompt import build_system_prompt
+from app.core.registry import (
+    CallbackContext,
+    CommandContext,
+    Reply,
+    ToolContext,
+    collect_dynamic_prompts,
+    find_callback,
+    find_command,
+)
 from app.core.memory.messages import add_message, recent_context, to_llm_messages
 from app.core.telegram.commands import parse_command, run_command
 
 log = logging.getLogger(__name__)
 
+TZ = ZoneInfo("Asia/Jakarta")
+QUOTE_LIMIT = 500
 TG_LIMIT = 4096
 ERROR_TEXT = "Maaf, lagi ada gangguan di sisiku. Coba kirim lagi sebentar lagi ya."
 UNSUPPORTED_TEXT = "Maaf, jenis pesan ini belum didukung. Kirim teks aja dulu ya."
@@ -48,12 +62,14 @@ class UpdateProcessor:
         llm: LLMClient,
         settings: Settings,
         modules: list[registry.Module] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.bot = bot
         self.session_factory = session_factory
         self.llm = llm
         self.settings = settings
         self.modules = registry.ACTIVE_MODULES if modules is None else modules
+        self.clock = clock or (lambda: datetime.now(TZ))
         self._lock = asyncio.Lock()  # satu pesan diproses satu per satu
         self._seen: deque[int] = deque(maxlen=500)  # dedupe retry Telegram
         self._tasks: set[asyncio.Task] = set()
@@ -78,14 +94,30 @@ class UpdateProcessor:
         except Exception:  # noqa: BLE001
             log.exception("gagal memproses update %s", update.update_id)
 
-    async def _send(self, chat_id: int, text: str) -> int | None:
+    @staticmethod
+    def _markup(reply: Reply):
+        if reply.force_reply:
+            return ForceReply(selective=False)
+        if reply.buttons:
+            return InlineKeyboardMarkup(
+                [[InlineKeyboardButton(label, callback_data=data) for label, data in row]
+                 for row in reply.buttons]
+            )  # fmt: skip
+        return None
+
+    async def _send(self, chat_id: int, text: str, markup=None) -> int | None:
         last_id = None
-        for part in chunk_text(text):
-            sent = await self.bot.send_message(chat_id=chat_id, text=part)
+        parts = chunk_text(text)
+        for i, part in enumerate(parts):
+            kwargs = {"reply_markup": markup} if markup is not None and i == len(parts) - 1 else {}
+            sent = await self.bot.send_message(chat_id=chat_id, text=part, **kwargs)
             last_id = sent.message_id
         return last_id
 
     async def handle_update(self, update: Update) -> None:
+        if update.callback_query is not None:
+            await self._handle_callback(update)
+            return
         message = update.message
         user = update.effective_user
         # Whitelist: selain pemilik diabaikan total (tidak disimpan, tidak dibalas)
@@ -111,14 +143,79 @@ class UpdateProcessor:
                     session, role="user", content=text, msg_type="command",
                     telegram_msg_id=message.message_id,
                 )  # fmt: skip
-                reply = run_command(parse_command(text), self.settings.bot_name)
-                await self._reply(session, chat_id, reply, msg_type="command")
+                await self._command(session, chat_id, text)
                 return
 
-            await add_message(
+            # Reply ke card/pesan: sertakan teks yang di-reply supaya LLM tahu targetnya
+            quoted = getattr(message.reply_to_message, "text", None)
+            if quoted:
+                text = f"[membalas pesan: {quoted[:QUOTE_LIMIT]}]\n{text}"
+            user_msg = await add_message(
                 session, role="user", content=text, telegram_msg_id=message.message_id
             )
-            await self._chat(session, chat_id)
+            await self._chat(session, chat_id, user_msg.id)
+
+    async def _command(self, session: AsyncSession, chat_id: int, text: str) -> None:
+        name = parse_command(text)
+        args = text.strip().split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ""
+        fn = find_command(self.modules, name)
+        if fn is None:
+            help_lines = [h for m in self.modules for h in m.help_lines]
+            reply = run_command(name, self.settings.bot_name, help_lines)
+            await self._reply(session, chat_id, reply, msg_type="command")
+            return
+        try:
+            out = await fn(CommandContext(session, self.clock(), args, chat_id))
+        except Exception:  # noqa: BLE001
+            log.exception("command /%s gagal", name)
+            await session.rollback()
+            await self._reply(session, chat_id, ERROR_TEXT, msg_type="command", is_error=True)
+            return
+        await self._reply_card(session, chat_id, out, msg_type="command")
+
+    async def _handle_callback(self, update: Update) -> None:
+        cq = update.callback_query
+        assert cq is not None
+        # Whitelist yang sama dengan pesan: selain pemilik diabaikan total
+        if cq.from_user is None or cq.from_user.id != self.settings.allowed_telegram_id:
+            return
+        parts = (cq.data or "").split(":")
+        fn = find_callback(self.modules, parts[0])
+        msg = cq.message
+        chat_id = getattr(msg, "chat_id", None) or cq.from_user.id
+        if fn is None or msg is None:
+            await self._answer(cq.id, "Tombol tidak dikenal")
+            return
+        async with self.session_factory() as session:
+            try:
+                result = await fn(
+                    CallbackContext(
+                        session, self.clock(), parts[1:], chat_id, msg.message_id,
+                        getattr(msg, "text", None),
+                    )  # fmt: skip
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("callback %s gagal", parts[0])
+                await session.rollback()
+                await self._answer(cq.id, "Maaf, ada gangguan")
+                return
+            await self._answer(cq.id, result.answer)
+            if result.edit is not None:
+                try:
+                    await self.bot.edit_message_text(
+                        chat_id=chat_id, message_id=msg.message_id, text=result.edit.text,
+                        reply_markup=self._markup(result.edit),
+                    )  # fmt: skip
+                except Exception:  # noqa: BLE001
+                    log.warning("edit_message_text gagal", exc_info=True)
+            if result.send is not None:
+                await self._reply_card(session, chat_id, result.send)
+
+    async def _answer(self, callback_id: str, text: str | None) -> None:
+        try:
+            await self.bot.answer_callback_query(callback_query_id=callback_id, text=text)
+        except Exception:  # noqa: BLE001
+            log.debug("answer_callback_query gagal", exc_info=True)
 
     async def _reply(
         self,
@@ -136,7 +233,17 @@ class UpdateProcessor:
             telegram_msg_id=tg_id, is_error=is_error, tool_payload=tool_payload,
         )  # fmt: skip
 
-    async def _chat(self, session: AsyncSession, chat_id: int) -> None:
+    async def _reply_card(
+        self, session: AsyncSession, chat_id: int, reply: Reply, *, msg_type: str = "text",
+        tool_payload=None,
+    ) -> None:  # fmt: skip
+        tg_id = await self._send(chat_id, reply.text, self._markup(reply))
+        await add_message(
+            session, role="assistant", content=reply.text, msg_type=msg_type,
+            telegram_msg_id=tg_id, tool_payload=tool_payload,
+        )  # fmt: skip
+
+    async def _chat(self, session: AsyncSession, chat_id: int, user_msg_id: int | None = None) -> None:
         try:
             await self.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
         except Exception:  # noqa: BLE001
@@ -144,10 +251,15 @@ class UpdateProcessor:
 
         try:
             rows = await recent_context(session, self.settings.context_messages)
-            system = build_system_prompt(self.settings.bot_name, self.modules)
+            now = self.clock()
+            prompts = await collect_dynamic_prompts(session, self.modules)
+            system = build_system_prompt(
+                self.settings.bot_name, self.modules, now=now, prompts=prompts
+            )
             result = await run_llm_loop(
                 self.llm, system, to_llm_messages(rows), self.modules,
                 max_rounds=self.settings.llm_max_rounds,
+                ctx=ToolContext(session, now, chat_id, message_id=user_msg_id),
             )  # fmt: skip
         except LLMError as exc:
             log.error("LLM gagal: %s", exc)
@@ -155,4 +267,9 @@ class UpdateProcessor:
             await self._reply(session, chat_id, ERROR_TEXT, is_error=True)
             return
 
-        await self._reply(session, chat_id, result.text, tool_payload=result.trace or None)
+        trace = result.trace or None
+        for card in result.cards:
+            await self._reply_card(session, chat_id, card, tool_payload=trace)
+            trace = None  # jejak tool disimpan sekali, di card pertama
+        if result.text:
+            await self._reply(session, chat_id, result.text, tool_payload=trace)
