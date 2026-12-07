@@ -82,14 +82,21 @@ async def call_with_retry(
 
 class GeminiClient(LLMClient):
     def __init__(
-        self, api_key: str, model: str, timeout_seconds: float = 30.0, retry_delay: float = 1.0
+        self,
+        api_key: str,
+        model: str,
+        timeout_seconds: float = 30.0,
+        retry_delay: float = 1.0,
+        thinking: str = "minimal",
     ) -> None:
         from google import genai
 
         self._model = model
         self._timeout = timeout_seconds
         self._retry_delay = retry_delay
+        self._thinking = thinking
         self._client = genai.Client(api_key=api_key)
+        self._thinking_config()  # validasi nilai GEMINI_THINKING sejak start
 
     @staticmethod
     def _retryable(exc: Exception) -> bool:
@@ -101,6 +108,21 @@ class GeminiClient(LLMClient):
             code = getattr(exc, "code", None)
             return code == 429 or (isinstance(code, int) and code >= 500)
         return False
+
+    def _thinking_config(self) -> Any:
+        """Thinking sekecil mungkin untuk obrolan biasa (target balasan < 5 detik).
+        'default' = biarkan bawaan model. Gemini 2.5: budget 0; Gemini 3.x: level."""
+        from google.genai import types
+
+        mode = (self._thinking or "").strip().lower()
+        if mode in ("", "default"):
+            return None
+        if self._model.startswith("gemini-2.5"):
+            return types.ThinkingConfig(thinking_budget=0 if mode == "minimal" else -1)
+        levels = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
+        if mode not in levels:
+            raise ValueError(f"GEMINI_THINKING tidak valid: {self._thinking!r}")
+        return types.ThinkingConfig(thinking_level=levels[mode])
 
     def _to_contents(self, messages: list[LLMMessage]) -> list[Any]:
         from google.genai import types
@@ -146,6 +168,7 @@ class GeminiClient(LLMClient):
             if tools
             else None,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            thinking_config=self._thinking_config(),
         )
         contents = self._to_contents(messages)
 

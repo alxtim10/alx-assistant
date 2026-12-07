@@ -149,15 +149,16 @@ Finance mencatat setiap pergerakan uang sebagai satu dari empat tipe transaksi (
 | --- | --- | --- |
 | Mandiri | bank | Akun default |
 | BCA | bank |  |
+| Seabank | bank |  |
 | Cash | cash |  |
 | GoPay | ewallet | Top-up = transfer dari bank |
 | OVO | ewallet |  |
 | Dana | ewallet |  |
 | Bibit | investment | Setor = transfer; naik-turun nilai = valuation |
 | Tokocrypto | investment | Sama seperti Bibit |
-| Credit Card | credit\_card | Belanja menambah utang; bayar tagihan = transfer dari bank |
-| SPayLater | paylater | Bisa punya rencana cicilan |
-| SPinjam | loan | Pencairan = transfer masuk ke bank, bukan income |
+| Credit Card | credit\_card | track\_balance: false. Belanja tetap jadi expense, tapi saldo dan utangnya tidak dihitung di /balance dan net worth; bayar tagihan = transfer dari bank |
+| SPayLater | paylater | Punya jadwal tagihan per bulan |
+| SPinjam | loan | Dua pinjaman berjalan; pencairan = transfer masuk ke bank, bukan income |
 | Indodana | loan | Sama seperti SPinjam |
 
 ### Kategori awal
@@ -198,10 +199,12 @@ Aturan pengisian:
 ```yaml
 # backend/app/modules/finance/seed.yaml
 start_date: 2026-12-08
+payday_day: 25              # tanggal gajian
 
 accounts:
   - { name: Mandiri,    type: bank,       opening_balance: 0, aliases: [mandiri, livin], default: true }
   - { name: BCA,        type: bank,       opening_balance: 0, aliases: [bca] }
+  - { name: Seabank,    type: bank,       opening_balance: 0, aliases: [seabank, sea] }
   - { name: Cash,       type: cash,       opening_balance: 0, aliases: [cash, tunai] }
   - { name: GoPay,      type: ewallet,    opening_balance: 0, aliases: [gopay, gojek] }
   - { name: OVO,        type: ewallet,    opening_balance: 0, aliases: [ovo] }
@@ -210,14 +213,27 @@ accounts:
   - { name: Tokocrypto, type: investment, opening_balance: 0, aliases: [toko, tokocrypto] }
 
   # Utang: sisa tagihan sebagai angka NEGATIF
-  - { name: Credit Card, type: credit_card, opening_balance: 0, credit_limit: 0, statement_day: 0, due_day: 0 }
+  - { name: Credit Card, type: credit_card, opening_balance: 0, track_balance: false }
   - { name: SPayLater,   type: paylater,    opening_balance: 0, credit_limit: 0, due_day: 0 }
   - { name: SPinjam,     type: loan,        opening_balance: 0 }
   - { name: Indodana,    type: loan,        opening_balance: 0 }
 
 # Cicilan yang sedang berjalan (kalau ada)
 installments:
-  - { account: SPayLater, description: "…", monthly_amount: 0, remaining: 0, next_due: 2026-12-25 }
+  # Nominal tetap: next_due = pembayaran berikutnya, remaining = sisa kali bayar
+  - account: Indodana
+    description: "Indodana 15jt"
+    principal: 15000000
+    monthly_amount: 0
+    next_due: 2027-01-04
+    remaining: 0
+
+  # Nominal berbeda tiap bulan: schedule eksplisit
+  - account: SPayLater
+    description: "SPayLater (gabungan)"
+    schedule:                 # tanggal jatuh tempo per tagihan
+      - { due: 2027-01-11, amount: 0 }
+      - { due: 2027-02-11, amount: 0 }
 ```
 
 Kategori awal juga di-seed dari file yang sama di M1.
@@ -228,6 +244,7 @@ Kategori awal juga di-seed dari file yang sama di M1.
 accounts      id, name, type (cash|bank|ewallet|investment|credit_card|paylater|loan),
               opening_balance BIGINT, opening_balance_at DATE,
               aliases TEXT[], is_default, is_active,
+              track_balance BOOLEAN DEFAULT true,  -- false: tidak masuk saldo/net worth
               credit_limit NULL, statement_day NULL, due_day NULL
 
 categories    id, name, kind (expense|income), parent_id NULL, icon
@@ -283,6 +300,7 @@ Pembelian dengan cicilan dihitung penuh pada bulan pembelian. Dashboard tetap me
 ### Commands & jobs
 
 - Commands: `/today`, `/month`, `/balance`, `/bills`, `/undo`.
+- `/cicilan`: daftar cicilan aktif (nominal, sisa kali, total sisa, bulan lunas) dan proyeksi total cicilan per bulan sampai semua lunas.
 - Recap harian pukul 22:00: total hari ini, rincian per kategori, ajakan mencatat yang mungkin terlewat.
 - Reminder jatuh tempo H-3 untuk cicilan, kartu kredit, dan paylater, dengan info apakah saldo akun pembayar cukup.
 - Rekonsiliasi mingguan (Minggu malam): bot menampilkan saldo tiap akun menurut catatan, dengan tombol Cocok dan Update. Update membuat adjustment lewat `set_balance`.
@@ -474,7 +492,7 @@ Command dijalankan tanpa LLM: instan, gratis, dan tidak mungkin salah tafsir.
 | Command | Fungsi |
 | --- | --- |
 | `/today` | Transaksi dan total hari ini |
-| `/month` | Ringkasan bulan ini per kategori |
+| `/month` | Ringkasan siklus gajian berjalan (tanggal 25 sampai 24) per kategori |
 | `/balance` | Saldo semua akun, utang, net worth |
 | `/bills` | Tagihan dan cicilan 14 hari ke depan |
 | `/undo` | Batalkan aksi terakhir |
@@ -520,7 +538,7 @@ Dashboard dipakai untuk merapikan data, bukan untuk input harian; input utama te
 | Halaman | Isi |
 | --- | --- |
 | Login | Telegram Login Widget, hanya user ID pemilik |
-| Overview | Net worth, saldo per akun, pengeluaran bulan ini vs bulan lalu, tagihan dan reminder 7 hari ke depan, aktivitas terbaru |
+| Overview | Net worth, saldo per akun, pengeluaran siklus gajian ini vs siklus sebelumnya, tagihan dan reminder 7 hari ke depan, aktivitas terbaru |
 | Finance › Transaksi | Tabel dengan filter dan pencarian, edit inline, ganti kategori massal, hapus massal ke Trash |
 | Finance › Akun | Tambah dan ubah akun, alias, saldo awal, rekonsiliasi, arsip |
 | Finance › Kategori | Tree kategori, gabung kategori, aturan merchant |
@@ -586,12 +604,12 @@ Urutannya Telegram dulu, dashboard belakangan, Ops paling akhir. Setelah 1–2 m
 | # | Isi | Selesai kalau |
 | --- | --- | --- |
 | M0 · Fondasi | Repo, config, DB + Alembic, FastAPI, webhook + whitelist, Caddy, systemd, tabel `messages`, LLM loop tanpa tool | Bot online di `assistant.alxtim.my.id` dan bisa diajak ngobrol |
-| M1 · Finance inti | Seed akun dan kategori, log/edit/hapus/undo, card + tombol, transfer, `set_balance`, `/today` `/month` `/balance`, backup harian | Pengeluaran harian dicatat lewat bot; backup pertama berhasil di-restore |
-| M2 · Reminders + scheduler | CRUD reminder, snooze, preview cron, recap malam, `pending_actions` | "Ingetin…" berjalan dan recap harian masuk |
+| M1 · Finance inti | Seed akun dan kategori, log/edit/hapus/undo, card + tombol, transfer, `set_balance`, `/today` `/month` `/balance`, backup harian, rencana cicilan dari seed, command /cicilan dengan proyeksi per bulan, pencocokan pembayaran cicilan | Pengeluaran harian dicatat lewat bot; backup pertama berhasil di-restore |
+| M2 · Reminders + scheduler | CRUD reminder, snooze, preview cron, recap malam, reminder jatuh tempo cicilan H-3, `pending_actions` | "Ingetin…" berjalan dan recap harian masuk |
 | M3 · Notes + memory | Simpan, tambah, cari (full-text), resolusi "ini", `user_facts` + `remember_fact` | "Catet dong" berjalan dan bot memakai fakta yang diingat |
 | M4 · Dashboard v1 | Login, overview, transaksi, akun, kategori, reminders, notes, memory, trash | Data bisa dirapikan dari browser |
 | M5 · Ops | Allowlist, tombol konfirmasi, `command_runs`, user Linux + sudoers, reminder `run_action` | Cek dan restart service dari chat dengan aman |
-| M6 · Finance lanjutan | Cicilan dan paylater, reminder jatuh tempo, `summarize`, aturan merchant, laporan, budget | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
+| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, aturan merchant, laporan, budget | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
 
 Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, Google Calendar, pelacakan piutang.
 
