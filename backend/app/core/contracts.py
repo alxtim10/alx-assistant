@@ -25,6 +25,18 @@ class Reply:
 
 
 @dataclass
+class PendingRequest:
+    """Permintaan konfirmasi sebelum eksekusi tool destructive."""
+
+    module: str
+    action: str
+    payload: dict[str, Any]
+    preview: str
+    confirm_label: str = "Konfirmasi"
+    ttl_minutes: int = 10
+
+
+@dataclass
 class ToolResult:
     ok: bool
     data: Any = None
@@ -33,6 +45,16 @@ class ToolResult:
     # True: tool tulis yang sudah menghasilkan card final; kalau semua tool dalam satu
     # putaran terminal dan sukses, loop berhenti tanpa memanggil LLM lagi.
     terminal: bool = False
+    pending: PendingRequest | None = None  # wajib diisi oleh tool destructive=True
+
+
+@dataclass
+class JobContext:
+    session: AsyncSession
+    bot: Any
+    chat_id: int
+    now: datetime
+    settings: Any
 
 
 @dataclass
@@ -60,6 +82,7 @@ class CallbackContext:
     chat_id: int | None = None
     message_id: int | None = None
     message_text: str | None = None  # teks pesan yang tombolnya ditekan
+    reply_markup: Any = None  # InlineKeyboardMarkup asli pesan (jika ada)
 
 
 @dataclass
@@ -103,3 +126,5 @@ class Module:
     callbacks: dict[str, CallbackFn] = field(default_factory=dict)
     # Opsional: baris bantuan command untuk /help
     help_lines: list[str] = field(default_factory=list)
+    # Opsional: fungsi yang dijalankan setiap tick scheduler (30 detik)
+    tick_hooks: list[Callable[[JobContext], Awaitable[Any]]] = field(default_factory=list)

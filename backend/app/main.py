@@ -8,7 +8,9 @@ from fastapi import FastAPI
 from telegram.ext import Application
 
 from app.config import Settings, get_settings
+from app.core import registry
 from app.core.llm.client import GeminiClient
+from app.core.scheduler.engine import Scheduler
 from app.core.telegram.handler import UpdateProcessor
 from app.core.telegram.webhook import router as webhook_router
 from app.db import make_engine, make_session_factory
@@ -30,10 +32,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tg_app = Application.builder().token(settings.telegram_token).updater(None).build()
         await tg_app.initialize()
 
+        session_factory = make_session_factory(engine)
         app.state.bot = tg_app.bot
         app.state.processor = UpdateProcessor(
             bot=tg_app.bot,
-            session_factory=make_session_factory(engine),
+            session_factory=session_factory,
             llm=GeminiClient(
                 settings.gemini_api_key,
                 settings.gemini_model,
@@ -42,6 +45,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
             settings=settings,
         )
+        app.state.scheduler = Scheduler(
+            session_factory=session_factory,
+            bot=tg_app.bot,
+            settings=settings,
+            modules=registry.ACTIVE_MODULES,
+        )
+        try:
+            await app.state.scheduler.start()
+        except Exception:  # noqa: BLE001
+            log.exception("scheduler start gagal")
+
+        try:
+            recovered = await app.state.processor.recover_pending()
+            if recovered:
+                log.info("memproses ulang %d update pending", recovered)
+        except Exception:  # noqa: BLE001
+            log.exception("recover_pending gagal")
+
         try:
             await tg_app.bot.set_webhook(
                 url=settings.webhook_url,
@@ -57,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await app.state.scheduler.stop()
             await app.state.processor.drain()
             await tg_app.shutdown()
             await engine.dispose()
@@ -67,8 +89,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
+    async def health() -> dict[str, object]:
+        sched = getattr(app.state, "scheduler", None)
+        if sched is None:
+            return {"status": "ok"}
+        return {
+            "status": "ok",
+            "scheduler_last_tick": sched.last_tick_at.isoformat() if sched.last_tick_at else None,
+            "scheduler_stale": sched.is_stale(),
+        }
 
     return app
 
