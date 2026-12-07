@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -29,7 +31,7 @@ TEXT_ARRAY = ARRAY(Text()).with_variant(JSON(), "sqlite")
 
 ACCOUNT_TYPES = ("cash", "bank", "ewallet", "investment", "credit_card", "paylater", "loan")
 DEBT_TYPES = ("paylater", "loan")  # saldo negatif = utang berjalan
-TXN_TYPES = ("expense", "income", "transfer", "adjustment")
+TXN_TYPES = ("expense", "income", "transfer", "adjustment", "valuation")
 
 
 class Account(Base):
@@ -101,7 +103,8 @@ class Transaction(Base):
     __table_args__ = (
         CheckConstraint("amount > 0", name="ck_transactions_amount_positive"),
         CheckConstraint(
-            "type IN ('expense','income','transfer','adjustment')", name="ck_transactions_type"
+            "type IN ('expense','income','transfer','adjustment','valuation')",
+            name="ck_transactions_type",
         ),
         CheckConstraint(
             "(type = 'transfer' AND to_account_id IS NOT NULL AND to_account_id <> account_id)"
@@ -109,8 +112,8 @@ class Transaction(Base):
             name="ck_transactions_transfer_shape",
         ),
         CheckConstraint(
-            "(type = 'adjustment' AND adjust_sign IN (-1, 1))"
-            " OR (type <> 'adjustment' AND adjust_sign IS NULL)",
+            "(type IN ('adjustment','valuation') AND adjust_sign IN (-1, 1))"
+            " OR (type NOT IN ('adjustment','valuation') AND adjust_sign IS NULL)",
             name="ck_transactions_adjust_sign",
         ),
         Index("ix_transactions_occurred_at", "occurred_at"),
@@ -131,6 +134,9 @@ class InstallmentPlan(Base):
     monthly_fee: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     first_due_date: Mapped[date] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+    pay_from_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id"), nullable=True
+    )
 
     __table_args__ = (
         UniqueConstraint("account_id", "description", name="uq_installment_plans_key"),
@@ -160,3 +166,37 @@ class FinanceSetting(Base):
 
     key: Mapped[str] = mapped_column(String(32), primary_key=True)
     value: Mapped[str] = mapped_column(String(64))
+
+
+class MerchantRule(Base):
+    """Aturan kategori otomatis per merchant/deskripsi yang dinormalisasi."""
+
+    __tablename__ = "merchant_rules"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    pattern: Mapped[str] = mapped_column(String(128), unique=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Holding(Base):
+    """Kepemilikan aset di akun investasi (mis. BTC & IDR di Tokocrypto)."""
+
+    __tablename__ = "holdings"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    asset: Mapped[str] = mapped_column(String(16))
+    quantity: Mapped[Decimal] = mapped_column(Numeric(20, 8))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "asset", name="uq_holdings_account_asset"),
+        CheckConstraint("quantity >= 0", name="ck_holdings_quantity_nonneg"),
+    )

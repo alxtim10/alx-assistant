@@ -55,18 +55,22 @@ def _title(t: Transaction, n: Names) -> str:
         return "Transfer"
     if t.type == "adjustment":
         return "Penyesuaian saldo"
+    if t.type == "valuation":
+        return "Valuasi harian"
     return n.cat(t.category_id) or t.type
 
 
 def _icon(t: Transaction) -> str:
-    return {"expense": "✅", "income": "💰", "transfer": "🔁", "adjustment": "⚖️"}[t.type]
+    return {"expense": "✅", "income": "💰", "transfer": "🔁", "adjustment": "⚖️", "valuation": "📈"}[
+        t.type
+    ]
 
 
 def _detail(t: Transaction, n: Names, now: datetime) -> str:
     when = when_label(t.occurred_at, now)
     if t.type == "transfer":
         return f"{n.acc(t.account_id)} → {n.acc(t.to_account_id)} · {when}"
-    if t.type == "adjustment":
+    if t.type in ("adjustment", "valuation"):
         return f"{n.acc(t.account_id)} · {signed_rupiah(t.amount * (t.adjust_sign or 1))} · {when}"
     return f"{n.cat(t.category_id)} · {n.acc(t.account_id)} · {when}"
 
@@ -166,6 +170,19 @@ def deleted_card(txns: list[Transaction], batch_id: uuid.UUID, n: Names) -> Repl
     return Reply(text, [[("↩️ Undo", cb("u", batch_id.hex))]])
 
 
+def bulk_delete_preview_text(p: svc.BulkDeletePreview) -> str:
+    lines = [
+        f"🗑 Hapus {len(p.txns)} transaksi?",
+        f"{p.filter_summary} · total {rupiah(p.total)}",
+    ]
+    if p.balance_impacts:
+        impacts = " · ".join(f"{name} {signed_rupiah(delta)}" for name, delta in p.balance_impacts)
+        lines.append(f"Dampak saldo: {impacts}")
+    else:
+        lines.append("Dampak saldo: tidak ada perubahan saldo")
+    return "\n".join(lines)
+
+
 def balance_adjust_card(
     acc: Account, old: int, new: int, txn: Transaction | None, batch_id: uuid.UUID | None
 ) -> Reply:
@@ -192,7 +209,7 @@ def txn_row(t: Transaction, n: Names) -> str:
     hhmm = t.occurred_at.astimezone(TZ).strftime("%H:%M")
     if t.type == "transfer":
         mid = f"{n.acc(t.account_id)} → {n.acc(t.to_account_id)}"
-    elif t.type == "adjustment":
+    elif t.type in ("adjustment", "valuation"):
         mid = f"{n.acc(t.account_id)} {signed_rupiah(t.amount * (t.adjust_sign or 1))}"
     else:
         mid = f"{n.cat(t.category_id)} · {n.acc(t.account_id)}"

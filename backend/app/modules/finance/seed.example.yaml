@@ -68,6 +68,7 @@ installments:
     monthly_amount: 0
     next_due: 2027-01-04
     remaining: 0
+    # pay_from: Seabank       # opsional: akun pembayar untuk reminder H-3 (kosong = akun default)
 
   # (b) Nominal berbeda tiap bulan: jadwal eksplisit per tagihan
   - account: SPayLater
@@ -75,3 +76,8 @@ installments:
     schedule:
       - { due: 2027-01-11, amount: 0 }
       - { due: 2027-02-11, amount: 0 }
+
+# Kepemilikan aset untuk valuasi harian pukul 07:00 WIB (opsional)
+holdings:
+  - { account: Tokocrypto, asset: BTC, quantity: 0 }
+  - { account: Tokocrypto, asset: IDR, quantity: 0 }

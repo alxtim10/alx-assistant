@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import functools
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.core.contracts import Tool, ToolContext, ToolResult
+from app.core.confirmations.service import register_executor
+from app.core.contracts import PendingRequest, Reply, Tool, ToolContext, ToolResult
 from app.modules.finance import render
 from app.modules.finance import service as svc
 from app.modules.finance.periods import PERIOD_HELP, validate_period_spec
@@ -86,28 +88,6 @@ class EditTransactionArgs(BaseModel):
     _t = field_validator("target", mode="before")(_coerce_id)
 
 
-class DeleteTransactionsArgs(BaseModel):
-    target: int | Literal["last"] | list[int | Literal["last"]] = Field(
-        description="'last' atau ID transaksi (boleh daftar ID). Hapus massal pakai filter belum ada."
-    )
-
-    @field_validator("target", mode="before")
-    @classmethod
-    def _coerce(cls, v: Any) -> Any:
-        if isinstance(v, list):
-            return [_coerce_id(x) for x in v]
-        return _coerce_id(v)
-
-
-class SetBalanceArgs(BaseModel):
-    account: str
-    actual_balance: int = Field(description="Saldo sebenarnya sekarang, rupiah (boleh negatif)")
-
-
-class GetBalancesArgs(BaseModel):
-    account: str | None = None
-
-
 class _PeriodMixin(BaseModel):
     period: str = Field(
         "this_cycle",
@@ -121,6 +101,46 @@ class _PeriodMixin(BaseModel):
     @classmethod
     def _period(cls, v: str) -> str:
         return validate_period_spec(v)
+
+
+class DeleteFilter(_PeriodMixin):
+    type: Literal["expense", "income", "transfer", "adjustment"] | None = None
+    category: str | None = None
+    account: str | None = None
+    query: str | None = Field(None, description="Cari di deskripsi/merchant")
+
+
+class DeleteTransactionsArgs(BaseModel):
+    target: int | Literal["last"] | list[int | Literal["last"]] | None = Field(
+        None,
+        description="'last' atau ID transaksi (boleh daftar ID). Pakai salah satu: target atau filter.",
+    )
+    filter: DeleteFilter | None = Field(
+        None,
+        description="Filter hapus massal (butuh konfirmasi tombol). Pakai salah satu: target atau filter.",
+    )
+
+    @field_validator("target", mode="before")
+    @classmethod
+    def _coerce(cls, v: Any) -> Any:
+        if isinstance(v, list):
+            return [_coerce_id(x) for x in v]
+        return _coerce_id(v)
+
+    @model_validator(mode="after")
+    def _one_of(self) -> DeleteTransactionsArgs:
+        if (self.target is None) == (self.filter is None):
+            raise ValueError("isi SALAH SATU: target atau filter")
+        return self
+
+
+class SetBalanceArgs(BaseModel):
+    account: str
+    actual_balance: int = Field(description="Saldo sebenarnya sekarang, rupiah (boleh negatif)")
+
+
+class GetBalancesArgs(BaseModel):
+    account: str | None = None
 
 
 class SummarizeArgs(_PeriodMixin):
@@ -140,6 +160,12 @@ class ListTransactionsArgs(_PeriodMixin):
 
 class ListInstallmentsArgs(BaseModel):
     account: str | None = None
+
+
+class SetHoldingArgs(BaseModel):
+    account: str = Field(description="Akun investasi, mis. Tokocrypto")
+    asset: str = Field(description="Kode aset, mis. BTC atau IDR")
+    quantity: Decimal = Field(ge=0, description="Jumlah aset saat ini")
 
 
 # --------------------------------------------------------------------------- handlers
@@ -177,6 +203,29 @@ async def edit_transaction(args: EditTransactionArgs, ctx: ToolContext) -> ToolR
 
 @_safe
 async def delete_transactions(args: DeleteTransactionsArgs, ctx: ToolContext) -> ToolResult:
+    if args.filter is not None:
+        f = args.filter
+        preview = await svc.preview_bulk_delete(
+            ctx.session, f.period, ctx.now,
+            category=f.category, account=f.account, type=f.type, text_query=f.query,
+        )  # fmt: skip
+        if not preview.txns:
+            return ToolResult(ok=False, message="tidak ada transaksi yang cocok dengan filter")
+        text = render.bulk_delete_preview_text(preview)
+        return ToolResult(
+            ok=True,
+            terminal=True,
+            message=text,
+            data={"count": len(preview.txns), "total": preview.total},
+            pending=PendingRequest(
+                module="finance",
+                action="finance.bulk_delete",
+                payload={"txn_ids": [t.id for t in preview.txns]},
+                preview=text,
+                confirm_label=f"Hapus {len(preview.txns)}",
+            ),
+        )
+    assert args.target is not None
     targets = args.target if isinstance(args.target, list) else [args.target]
     txns, batch_id = await svc.delete_transactions(
         ctx.session, targets, now=ctx.now, source=ctx.source
@@ -188,6 +237,23 @@ async def delete_transactions(args: DeleteTransactionsArgs, ctx: ToolContext) ->
         ok=True, terminal=True, card=card, message=card.text,
         data={"deleted": [t.id for t in txns]},
     )  # fmt: skip
+
+
+async def _exec_bulk_delete(session, payload: dict[str, Any], now: datetime) -> Reply:
+    ids = [int(i) for i in payload.get("txn_ids", [])]
+    active_ids: list[int] = []
+    for tid in ids:
+        t = await session.get(svc.Transaction, tid)
+        if t is not None and t.deleted_at is None:
+            active_ids.append(tid)
+    if not active_ids:
+        return Reply("Tidak ada transaksi aktif yang tersisa untuk dihapus.")
+    txns, batch_id = await svc.delete_transactions(session, active_ids, now=now, source="telegram")
+    names = await render.load_names(session)
+    return render.deleted_card(txns, batch_id, names)
+
+
+register_executor("finance.bulk_delete", _exec_bulk_delete)
 
 
 @_safe
@@ -271,6 +337,23 @@ async def list_installments(args: ListInstallmentsArgs, ctx: ToolContext) -> Too
     )  # fmt: skip
 
 
+@_safe
+async def set_holding(args: SetHoldingArgs, ctx: ToolContext) -> ToolResult:
+    acc, h = await svc.set_holding(
+        ctx.session, args.account, args.asset, args.quantity, now=ctx.now, source=ctx.source
+    )
+    await ctx.session.commit()
+    qty_str = format(h.quantity.normalize(), "f") if h.quantity != 0 else "0"
+    card = Reply(f"🪙 Holding diperbarui: {acc.name} · {h.asset} = {qty_str}")
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=card,
+        message=card.text,
+        data={"account": acc.name, "asset": h.asset, "quantity": qty_str},
+    )
+
+
 TOOLS: list[Tool] = [
     Tool(
         "log_transactions",
@@ -285,7 +368,8 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         "delete_transactions",
-        "Hapus (soft delete, bisa di-undo) transaksi terakhir ('last') atau ID tertentu.",
+        "Hapus (soft delete, bisa di-undo) transaksi: target 'last'/ID (langsung), atau filter "
+        "(periode/kategori/akun/query) untuk hapus massal dengan preview & konfirmasi tombol.",
         DeleteTransactionsArgs, delete_transactions,
     ),
     Tool(
@@ -312,5 +396,10 @@ TOOLS: list[Tool] = [
         "list_installments",
         "Daftar cicilan aktif: nominal, sisa kali, total sisa, tanggal lunas, proyeksi per bulan.",
         ListInstallmentsArgs, list_installments,
+    ),
+    Tool(
+        "set_holding",
+        "Perbarui jumlah aset di akun investasi (mis. BTC atau IDR di Tokocrypto).",
+        SetHoldingArgs, set_holding,
     ),
 ]

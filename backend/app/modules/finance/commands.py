@@ -171,6 +171,42 @@ async def _on_pay(ctx: CallbackContext) -> CallbackResult:
     return CallbackResult(answer="Ditandai lunas", edit=Reply(f"{base}\n{note}", buttons))
 
 
+async def _on_reconcile_ok(ctx: CallbackContext) -> CallbackResult:
+    acc_id = int(ctx.parts[1])
+    acc = await ctx.session.get(svc.Account, acc_id)
+    if acc is None:
+        raise svc.FinanceError("akun tidak ditemukan")
+    base = ctx.message_text or ""
+    marker = f"✔ {acc.name} cocok"
+    if marker not in base:
+        base = f"{base}\n{marker}" if base else marker
+    rok_data = render.cb("rok", acc_id)
+    remaining_buttons: list[list[tuple[str, str]]] = []
+    kb = getattr(ctx.reply_markup, "inline_keyboard", None)
+    if kb:
+        for row in kb:
+            if any(getattr(btn, "callback_data", None) == rok_data for btn in row):
+                continue
+            remaining_buttons.append(
+                [(btn.text, btn.callback_data or "") for btn in row if getattr(btn, "callback_data", None)]
+            )
+    return CallbackResult(answer=f"{acc.name} cocok!", edit=Reply(base, remaining_buttons))
+
+
+async def _on_reconcile_update(ctx: CallbackContext) -> CallbackResult:
+    acc_id = int(ctx.parts[1])
+    acc = await ctx.session.get(svc.Account, acc_id)
+    if acc is None:
+        raise svc.FinanceError("akun tidak ditemukan")
+    return CallbackResult(
+        answer="Balas pesan berikutnya",
+        send=Reply(
+            f"⚖️ Saldo {acc.name} sekarang berapa? (balas dengan angkanya, mis. 150k)",
+            force_reply=True,
+        ),
+    )
+
+
 CALLBACK_ROUTES = {
     "u": _on_undo,
     "e": _on_edit,
@@ -178,6 +214,8 @@ CALLBACK_ROUTES = {
     "cc": _on_category_children,
     "cs": _on_category_set,
     "pay": _on_pay,
+    "rok": _on_reconcile_ok,
+    "rupd": _on_reconcile_update,
 }
 
 

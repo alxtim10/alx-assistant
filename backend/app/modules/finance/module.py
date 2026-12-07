@@ -5,9 +5,15 @@ from pathlib import Path
 from fastapi import APIRouter
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.contracts import Module
+from app.core.contracts import JobSpec, Module
 from app.modules.finance import service as svc
 from app.modules.finance.commands import COMMANDS, HELP_LINES, on_callback
+from app.modules.finance.jobs import (
+    daily_recap_job,
+    daily_valuation_job,
+    installment_reminders_job,
+    weekly_reconcile_job,
+)
 from app.modules.finance.render import PREFIX
 from app.modules.finance.tools import TOOLS
 
@@ -48,7 +54,12 @@ def build_module() -> Module:
         prompt=PROMPT_TEMPLATE,
         tools=list(TOOLS),
         commands=dict(COMMANDS),
-        jobs=[],  # recap & reminder jatuh tempo: M2
+        jobs=[
+            JobSpec("finance.daily_recap", "0 22 * * *", daily_recap_job),
+            JobSpec("finance.installment_reminders", "0 9 * * *", installment_reminders_job),
+            JobSpec("finance.weekly_reconcile", "0 20 * * 0", weekly_reconcile_job),
+            JobSpec("finance.daily_valuation", "0 7 * * *", daily_valuation_job),
+        ],
         api=APIRouter(),  # endpoint dashboard: M4
         prompt_builder=build_prompt,
         callbacks={PREFIX: on_callback},
