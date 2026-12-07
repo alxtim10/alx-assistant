@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -48,10 +49,20 @@ class LLMMessage:
 
 
 @dataclass
+class LLMUsage:
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    thinking_tokens: int | None = None
+    latency_ms: int | None = None
+
+
+@dataclass
 class LLMResponse:
     text: str
     tool_calls: list[ToolCall]
     message: LLMMessage  # untuk ditambahkan ke history
+    usage: LLMUsage | None = None
 
 
 class LLMClient(ABC):
@@ -180,7 +191,18 @@ class GeminiClient(LLMClient):
                 timeout=self._timeout,
             )
 
+        t0 = time.perf_counter()
         resp = await call_with_retry(_call, self._retryable, self._retry_delay)
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+
+        meta = getattr(resp, "usage_metadata", None)
+        usage = LLMUsage(
+            model=self._model,
+            input_tokens=getattr(meta, "prompt_token_count", None) if meta is not None else None,
+            output_tokens=getattr(meta, "candidates_token_count", None) if meta is not None else None,
+            thinking_tokens=getattr(meta, "thoughts_token_count", None) if meta is not None else None,
+            latency_ms=latency_ms,
+        )
 
         candidates = resp.candidates or []
         content = candidates[0].content if candidates else None
@@ -195,4 +217,5 @@ class GeminiClient(LLMClient):
             text=text.strip(),
             tool_calls=calls,
             message=LLMMessage(role="assistant", text=text, tool_calls=calls, raw=content),
+            usage=usage,
         )

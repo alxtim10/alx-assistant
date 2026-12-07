@@ -4,18 +4,29 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 
 from app.config import Settings
 from app.core import registry
-from app.core.llm.client import LLMClient, LLMError
+from app.core.confirmations import service as confirmations_service
+from app.core.llm.client import LLMClient, LLMError, LLMUsage
 from app.core.llm.loop import run_llm_loop
 from app.core.llm.prompt import build_system_prompt
+from app.core.memory.messages import (
+    add_message,
+    find_by_telegram_id,
+    recent_context,
+    summarize_tool_payload,
+    to_llm_messages,
+)
+from app.core.memory.models import TelegramUpdate
 from app.core.registry import (
     CallbackContext,
     CommandContext,
@@ -25,7 +36,6 @@ from app.core.registry import (
     find_callback,
     find_command,
 )
-from app.core.memory.messages import add_message, recent_context, to_llm_messages
 from app.core.telegram.commands import parse_command, run_command
 
 log = logging.getLogger(__name__)
@@ -54,6 +64,14 @@ def chunk_text(text: str, limit: int = TG_LIMIT) -> list[str]:
     return [text[i : i + limit] for i in range(0, len(text), limit)] or [""]
 
 
+def _chat_id_for(update: Update) -> int:
+    if update.effective_chat is not None:
+        return update.effective_chat.id
+    if update.effective_user is not None:
+        return update.effective_user.id
+    return 0
+
+
 class UpdateProcessor:
     def __init__(
         self,
@@ -70,29 +88,113 @@ class UpdateProcessor:
         self.settings = settings
         self.modules = registry.ACTIVE_MODULES if modules is None else modules
         self.clock = clock or (lambda: datetime.now(TZ))
-        self._lock = asyncio.Lock()  # satu pesan diproses satu per satu
-        self._seen: deque[int] = deque(maxlen=500)  # dedupe retry Telegram
+        self._chat_locks: dict[int, asyncio.Lock] = {}
+        self._seen: deque[int] = deque(maxlen=500)  # fallback dedupe untuk submit() tanpa DB
         self._tasks: set[asyncio.Task] = set()
 
+    def _lock_for(self, chat_id: int) -> asyncio.Lock:
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._chat_locks[chat_id] = lock
+        return lock
+
+    def _spawn(self, update: Update, *, tracked: bool) -> None:
+        task = asyncio.create_task(self._safe_handle(update, tracked=tracked))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def enqueue(self, update: Update, raw_payload: dict | None = None) -> bool:
+        """Simpan update_id ke telegram_updates (idempotent); kembalikan False jika duplikat
+        atau bukan dari pemilik. Jika baru, jadwalkan pemrosesan di background."""
+        user = update.effective_user
+        if user is None or user.id != self.settings.allowed_telegram_id:
+            return False
+
+        payload = raw_payload if raw_payload is not None else update.to_dict()
+        async with self.session_factory() as session:
+            row = TelegramUpdate(
+                update_id=update.update_id,
+                status="pending",
+                payload=payload,
+                received_at=self.clock(),
+            )
+            session.add(row)
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                log.info("update duplikat diabaikan: %s", update.update_id)
+                return False
+
+        self._spawn(update, tracked=True)
+        return True
+
     def submit(self, update: Update) -> None:
-        """Dipanggil webhook: balas 200 ke Telegram secepatnya, proses di background."""
+        """Dipanggil jika tidak memakai enqueue() persisten; proses di background."""
         if update.update_id in self._seen:
             return
         self._seen.append(update.update_id)
-        task = asyncio.create_task(self._safe_handle(update))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._spawn(update, tracked=False)
+
+    async def recover_pending(self) -> int:
+        """Saat startup, proses ulang update `pending` yang umurnya < recovery_window_minutes."""
+        now = self.clock()
+        cutoff = now - timedelta(minutes=self.settings.recovery_window_minutes)
+        scheduled = 0
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(TelegramUpdate)
+                    .where(TelegramUpdate.status == "pending")
+                    .order_by(TelegramUpdate.update_id.asc())
+                )
+            ).all()
+            for row in rows:
+                rec = row.received_at
+                if rec.tzinfo is None:
+                    rec = rec.replace(tzinfo=timezone.utc)
+                if rec < cutoff:
+                    row.status = "failed"
+                    row.processed_at = now
+                    row.error = "expired before recovery"
+                    continue
+                upd = Update.de_json(row.payload, self.bot)
+                if upd is None:
+                    row.status = "failed"
+                    row.processed_at = now
+                    row.error = "invalid payload"
+                    continue
+                self._spawn(upd, tracked=True)
+                scheduled += 1
+            await session.commit()
+        return scheduled
 
     async def drain(self) -> None:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
-    async def _safe_handle(self, update: Update) -> None:
-        try:
-            async with self._lock:
+    async def _mark_update(self, update_id: int, status: str, error: str | None = None) -> None:
+        async with self.session_factory() as session:
+            row = await session.get(TelegramUpdate, update_id)
+            if row is not None:
+                row.status = status
+                row.processed_at = self.clock()
+                row.error = error
+                await session.commit()
+
+    async def _safe_handle(self, update: Update, *, tracked: bool = False) -> None:
+        chat_id = _chat_id_for(update)
+        async with self._lock_for(chat_id):
+            try:
                 await self.handle_update(update)
-        except Exception:  # noqa: BLE001
-            log.exception("gagal memproses update %s", update.update_id)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("gagal memproses update %s", update.update_id)
+                if tracked:
+                    await self._mark_update(update.update_id, "failed", str(exc)[:500])
+                return
+            if tracked:
+                await self._mark_update(update.update_id, "done")
 
     @staticmethod
     def _markup(reply: Reply):
@@ -132,7 +234,7 @@ class UpdateProcessor:
                 # Caption foto diabaikan; hanya tipe pesan yang dicatat
                 await add_message(
                     session, role="user", content=None, msg_type=kind,
-                    telegram_msg_id=message.message_id,
+                    telegram_msg_id=message.message_id, created_at=self.clock(),
                 )  # fmt: skip
                 await self._reply(session, chat_id, UNSUPPORTED_TEXT, msg_type="notice")
                 return
@@ -141,18 +243,30 @@ class UpdateProcessor:
             if text.startswith("/"):
                 await add_message(
                     session, role="user", content=text, msg_type="command",
-                    telegram_msg_id=message.message_id,
+                    telegram_msg_id=message.message_id, created_at=self.clock(),
                 )  # fmt: skip
                 await self._command(session, chat_id, text)
                 return
 
-            # Reply ke card/pesan: sertakan teks yang di-reply supaya LLM tahu targetnya
-            quoted = getattr(message.reply_to_message, "text", None)
+            # Reply ke card/pesan: sertakan teks yang di-reply (berapa pun umurnya) supaya LLM tahu targetnya
+            replied = message.reply_to_message
+            quoted = getattr(replied, "text", None)
+            if replied is not None:
+                reply_tg_id = getattr(replied, "message_id", None)
+                orig = await find_by_telegram_id(session, reply_tg_id) if reply_tg_id else None
+                if not quoted and orig and orig.content:
+                    quoted = orig.content
+                if orig and orig.tool_payload:
+                    summary = summarize_tool_payload(orig.tool_payload)
+                    if summary:
+                        quoted = f"{quoted or ''}\n[tools: {summary}]".strip()
             if quoted:
                 text = f"[membalas pesan: {quoted[:QUOTE_LIMIT]}]\n{text}"
+
             user_msg = await add_message(
-                session, role="user", content=text, telegram_msg_id=message.message_id
-            )
+                session, role="user", content=text, telegram_msg_id=message.message_id,
+                created_at=self.clock(),
+            )  # fmt: skip
             await self._chat(session, chat_id, user_msg.id)
 
     async def _command(self, session: AsyncSession, chat_id: int, text: str) -> None:
@@ -180,7 +294,11 @@ class UpdateProcessor:
         if cq.from_user is None or cq.from_user.id != self.settings.allowed_telegram_id:
             return
         parts = (cq.data or "").split(":")
-        fn = find_callback(self.modules, parts[0])
+        fn = (
+            confirmations_service.on_callback
+            if parts[0] == confirmations_service.PREFIX
+            else find_callback(self.modules, parts[0])
+        )
         msg = cq.message
         chat_id = getattr(msg, "chat_id", None) or cq.from_user.id
         if fn is None or msg is None:
@@ -191,7 +309,7 @@ class UpdateProcessor:
                 result = await fn(
                     CallbackContext(
                         session, self.clock(), parts[1:], chat_id, msg.message_id,
-                        getattr(msg, "text", None),
+                        getattr(msg, "text", None), getattr(msg, "reply_markup", None),
                     )  # fmt: skip
                 )
             except Exception:  # noqa: BLE001
@@ -226,21 +344,34 @@ class UpdateProcessor:
         msg_type: str = "text",
         is_error: bool = False,
         tool_payload=None,
+        usage: LLMUsage | None = None,
     ) -> None:
         tg_id = await self._send(chat_id, text)
         await add_message(
             session, role="assistant", content=text, msg_type=msg_type,
             telegram_msg_id=tg_id, is_error=is_error, tool_payload=tool_payload,
+            model=usage.model if usage else None,
+            input_tokens=usage.input_tokens if usage else None,
+            output_tokens=usage.output_tokens if usage else None,
+            thinking_tokens=usage.thinking_tokens if usage else None,
+            latency_ms=usage.latency_ms if usage else None,
+            created_at=self.clock(),
         )  # fmt: skip
 
     async def _reply_card(
         self, session: AsyncSession, chat_id: int, reply: Reply, *, msg_type: str = "text",
-        tool_payload=None,
+        tool_payload=None, usage: LLMUsage | None = None,
     ) -> None:  # fmt: skip
         tg_id = await self._send(chat_id, reply.text, self._markup(reply))
         await add_message(
             session, role="assistant", content=reply.text, msg_type=msg_type,
             telegram_msg_id=tg_id, tool_payload=tool_payload,
+            model=usage.model if usage else None,
+            input_tokens=usage.input_tokens if usage else None,
+            output_tokens=usage.output_tokens if usage else None,
+            thinking_tokens=usage.thinking_tokens if usage else None,
+            latency_ms=usage.latency_ms if usage else None,
+            created_at=self.clock(),
         )  # fmt: skip
 
     async def _chat(self, session: AsyncSession, chat_id: int, user_msg_id: int | None = None) -> None:
@@ -250,8 +381,13 @@ class UpdateProcessor:
             log.debug("send_chat_action gagal", exc_info=True)
 
         try:
-            rows = await recent_context(session, self.settings.context_messages)
             now = self.clock()
+            rows = await recent_context(
+                session,
+                self.settings.context_messages,
+                max_age_hours=self.settings.context_hours,
+                now=now,
+            )
             prompts = await collect_dynamic_prompts(session, self.modules)
             system = build_system_prompt(
                 self.settings.bot_name, self.modules, now=now, prompts=prompts
@@ -268,8 +404,10 @@ class UpdateProcessor:
             return
 
         trace = result.trace or None
+        usage = result.usage
         for card in result.cards:
-            await self._reply_card(session, chat_id, card, tool_payload=trace)
-            trace = None  # jejak tool disimpan sekali, di card pertama
+            await self._reply_card(session, chat_id, card, tool_payload=trace, usage=usage)
+            trace = None  # jejak tool & telemetri disimpan sekali, di balasan pertama
+            usage = None
         if result.text:
-            await self._reply(session, chat_id, result.text, tool_payload=trace)
+            await self._reply(session, chat_id, result.text, tool_payload=trace, usage=usage)

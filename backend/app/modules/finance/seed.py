@@ -12,6 +12,7 @@ import asyncio
 import sys
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -25,6 +26,7 @@ from app.modules.finance.models import (
     ACCOUNT_TYPES,
     Account,
     Category,
+    Holding,
     InstallmentPlan,
     InstallmentSchedule,
 )
@@ -71,6 +73,8 @@ class SeedInstallment(BaseModel):
     remaining: StrictInt | None = Field(None, ge=0)
     # (b) jadwal eksplisit
     schedule: list[ScheduleRow] | None = None
+    # Opsional: akun pembayar untuk reminder jatuh tempo H-3
+    pay_from: str | None = None
 
     @model_validator(mode="after")
     def _one_format(self) -> SeedInstallment:
@@ -103,6 +107,14 @@ class SeedCategories(BaseModel):
     income: list[str | SeedCategory] = Field(default_factory=list)
 
 
+class SeedHolding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account: str
+    asset: str = Field(min_length=1, max_length=16)
+    quantity: Decimal = Field(ge=0)
+
+
 class SeedFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -111,6 +123,7 @@ class SeedFile(BaseModel):
     accounts: list[SeedAccount]
     categories: SeedCategories
     installments: list[SeedInstallment] = Field(default_factory=list)
+    holdings: list[SeedHolding] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _checks(self) -> SeedFile:
@@ -123,6 +136,13 @@ class SeedFile(BaseModel):
         for i in self.installments:
             if i.account.lower() not in known:
                 raise ValueError(f"cicilan {i.description!r}: akun {i.account!r} tidak ada di accounts")
+            if i.pay_from and i.pay_from.lower() not in known:
+                raise ValueError(
+                    f"cicilan {i.description!r}: pay_from {i.pay_from!r} tidak ada di accounts"
+                )
+        for h in self.holdings:
+            if h.account.lower() not in known:
+                raise ValueError(f"holding {h.asset!r}: akun {h.account!r} tidak ada di accounts")
         return self
 
 
@@ -150,6 +170,7 @@ class SeedReport:
     plans_created: int = 0
     plans_skipped: int = 0
     schedule_rows: int = 0
+    holdings_upserted: int = 0
     warnings: list[str] = field(default_factory=list)
 
 
@@ -243,12 +264,15 @@ async def apply_seed(session: AsyncSession, seed: SeedFile, *, reset_opening: bo
     accounts = {a.name.lower(): a for a in await svc.load_accounts(session, active_only=False)}
     for inst in seed.installments:
         acc = accounts[inst.account.lower()]
+        pay_from_id = accounts[inst.pay_from.lower()].id if inst.pay_from else None
         plan = await session.scalar(
             select(InstallmentPlan).where(
                 InstallmentPlan.account_id == acc.id, InstallmentPlan.description == inst.description
             )
         )
         if plan is not None:
+            if pay_from_id is not None and plan.pay_from_account_id != pay_from_id:
+                plan.pay_from_account_id = pay_from_id
             rep.plans_skipped += 1  # jadwal yang sudah ditandai lunas tidak boleh tertimpa
             continue
         rows = build_schedule(inst)
@@ -258,6 +282,7 @@ async def apply_seed(session: AsyncSession, seed: SeedFile, *, reset_opening: bo
             monthly_fee=inst.monthly_fee,
             first_due_date=rows[0][0] if rows else (inst.next_due or seed.start_date),
             status="active" if rows else "paid",
+            pay_from_account_id=pay_from_id,
         )  # fmt: skip
         session.add(plan)
         await session.flush()
@@ -265,6 +290,19 @@ async def apply_seed(session: AsyncSession, seed: SeedFile, *, reset_opening: bo
             session.add(InstallmentSchedule(plan_id=plan.id, due_date=due, amount=amount))
         rep.plans_created += 1
         rep.schedule_rows += len(rows)
+
+    # --- holdings
+    for sh in seed.holdings:
+        acc = accounts[sh.account.lower()]
+        sym = sh.asset.strip().upper()
+        h = await session.scalar(
+            select(Holding).where(Holding.account_id == acc.id, Holding.asset == sym)
+        )
+        if h is None:
+            session.add(Holding(account_id=acc.id, asset=sym, quantity=sh.quantity))
+        else:
+            h.quantity = sh.quantity
+        rep.holdings_upserted += 1
     await session.flush()
     return rep
 
@@ -300,7 +338,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Seed selesai: akun baru {rep.accounts_created}, akun diperbarui {rep.accounts_updated}, "
         f"kategori baru {rep.categories_created}, cicilan baru {rep.plans_created} "
-        f"({rep.schedule_rows} jadwal), cicilan dilewati {rep.plans_skipped}"
+        f"({rep.schedule_rows} jadwal), cicilan dilewati {rep.plans_skipped}, "
+        f"holdings {rep.holdings_upserted}"
     )
     for w in rep.warnings:
         print(f"PERINGATAN: {w}", file=sys.stderr)

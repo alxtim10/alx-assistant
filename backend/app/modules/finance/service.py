@@ -7,6 +7,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, or_, select, text
@@ -19,8 +20,10 @@ from app.modules.finance.models import (
     Account,
     Category,
     FinanceSetting,
+    Holding,
     InstallmentPlan,
     InstallmentSchedule,
+    MerchantRule,
     Transaction,
 )
 from app.modules.finance.periods import Period, resolve_period
@@ -133,6 +136,48 @@ def category_listing(cats: list[Category], kind: str) -> str:
     return ", ".join(out)
 
 
+# --------------------------------------------------------------------------- merchant rules
+
+
+def normalize_pattern(merchant: str | None, description: str | None) -> str | None:
+    raw = (merchant or "").strip() or (description or "").strip()
+    if not raw:
+        return None
+    norm = re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
+    return norm[:128] or None
+
+
+async def find_merchant_rule(session: AsyncSession, pattern: str) -> MerchantRule | None:
+    return await session.scalar(select(MerchantRule).where(MerchantRule.pattern == pattern))
+
+
+async def upsert_merchant_rule(
+    session: AsyncSession,
+    pattern: str,
+    category_id: int,
+    *,
+    account_id: int | None = None,
+    now: datetime,
+) -> MerchantRule:
+    rule = await find_merchant_rule(session, pattern)
+    if rule is None:
+        rule = MerchantRule(
+            pattern=pattern,
+            category_id=category_id,
+            account_id=account_id,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(rule)
+    else:
+        rule.category_id = category_id
+        if account_id is not None:
+            rule.account_id = account_id
+        rule.updated_at = now
+    await session.flush()
+    return rule
+
+
 # --------------------------------------------------------------------------- snapshots
 
 
@@ -235,6 +280,13 @@ async def create_transactions(
                 if not it.category:
                     raise FinanceError(f"category wajib untuk {it.type}")
                 cat = match_category(cats, it.category, it.type)
+                pat = normalize_pattern(it.merchant, it.description)
+                if pat:
+                    rule = await find_merchant_rule(session, pat)
+                    if rule is not None:
+                        rule_cat = next((c for c in cats if c.id == rule.category_id), None)
+                        if rule_cat is not None and rule_cat.kind == it.type:
+                            cat = rule_cat
         except FinanceError as exc:
             raise FinanceError(f"{tag}: {exc}") from exc
 
@@ -651,8 +703,8 @@ async def edit_transaction(
 ) -> tuple[Transaction, dict[str, Any], uuid.UUID]:
     """Ubah transaksi. Mengembalikan (txn, snapshot_sebelum, batch_id)."""
     t = await resolve_target(session, target)
-    if t.type == "adjustment":
-        raise FinanceError("adjustment tidak bisa diedit; pakai set_balance atau Undo")
+    if t.type in ("adjustment", "valuation"):
+        raise FinanceError(f"{t.type} tidak bisa diedit; pakai set_balance atau Undo")
     if not fields:
         raise FinanceError("tidak ada field yang diubah")
     before = snapshot_txn(t)
@@ -687,6 +739,10 @@ async def edit_transaction(
         released = await release_links(session, t.id)
     before["schedule_ids"] = released
     t.updated_at = now
+    if fields.get("category") and t.type in ("expense", "income") and t.category_id is not None:
+        pat = normalize_pattern(t.merchant, t.description)
+        if pat:
+            await upsert_merchant_rule(session, pat, t.category_id, now=now)
     batch = uuid.uuid4()
     await record(
         session, module=MODULE, action="update", entity="transaction", entity_id=t.id,
@@ -706,6 +762,9 @@ async def set_category(session: AsyncSession, txn_id: int, category_id: int, *, 
     before = snapshot_txn(t)
     t.category_id = cat.id
     t.updated_at = now
+    pat = normalize_pattern(t.merchant, t.description)
+    if pat:
+        await upsert_merchant_rule(session, pat, cat.id, now=now)
     await record(
         session, module=MODULE, action="update", entity="transaction", entity_id=t.id,
         snapshot=before, source="telegram", batch_id=uuid.uuid4(),
@@ -715,6 +774,90 @@ async def set_category(session: AsyncSession, txn_id: int, category_id: int, *, 
 
 
 # --------------------------------------------------------------------------- delete
+
+
+@dataclass
+class BulkDeletePreview:
+    period: Period
+    txns: list[Transaction]
+    total: int
+    balance_impacts: list[tuple[str, int]]
+    filter_summary: str
+
+
+def _counted_for_account(acc: Account, t: Transaction) -> bool:
+    if not acc.track_balance:
+        return False
+    if acc.opening_balance_at is None:
+        return True
+    start = datetime(
+        acc.opening_balance_at.year, acc.opening_balance_at.month, acc.opening_balance_at.day,
+        tzinfo=TZ,
+    )  # fmt: skip
+    return t.occurred_at >= start
+
+
+async def preview_bulk_delete(
+    session: AsyncSession,
+    period_spec: str,
+    now: datetime,
+    *,
+    category: str | None = None,
+    account: str | None = None,
+    type: str | None = None,
+    text_query: str | None = None,
+) -> BulkDeletePreview:
+    try:
+        period = resolve_period(period_spec, now, await get_payday(session))
+    except ValueError as exc:
+        raise FinanceError(str(exc)) from exc
+    cats = await load_categories(session)
+    accounts = await load_accounts(session, active_only=False)
+    acc_map = {a.id: a for a in accounts}
+    types = (type,) if type else ("expense", "income", "transfer", "adjustment")
+    cat_ids = None
+    cat_label = None
+    if category:
+        kind = "income" if type == "income" else "expense"
+        cat_ids = _category_filter_ids(cats, category, kind)
+        cat_label = match_category(cats, category, kind).name
+    acc = await resolve_account(session, account) if account else None
+    txns = await _query_txns(
+        session, period, types=types, cat_ids=cat_ids, account_id=acc.id if acc else None
+    )
+    if text_query:
+        q = text_query.lower()
+        txns = [r for r in txns if q in (r.description or "").lower() or q in (r.merchant or "").lower()]
+    txns = txns[:500]
+
+    impacts: dict[int, int] = {}
+    for t in txns:
+        a = acc_map.get(t.account_id)
+        if a and _counted_for_account(a, t):
+            if t.type == "expense":
+                impacts[a.id] = impacts.get(a.id, 0) + t.amount
+            elif t.type == "income":
+                impacts[a.id] = impacts.get(a.id, 0) - t.amount
+            elif t.type == "transfer":
+                impacts[a.id] = impacts.get(a.id, 0) + t.amount
+            elif t.type == "adjustment":
+                impacts[a.id] = impacts.get(a.id, 0) - (t.adjust_sign or 1) * t.amount
+        if t.type == "transfer" and t.to_account_id:
+            to_a = acc_map.get(t.to_account_id)
+            if to_a and _counted_for_account(to_a, t):
+                impacts[to_a.id] = impacts.get(to_a.id, 0) - t.amount
+
+    balance_impacts = [
+        (acc_map[aid].name, delta) for aid, delta in sorted(impacts.items()) if delta != 0
+    ]
+    bits = [b for b in (cat_label, acc.name if acc else None, type if not category else None, text_query, period.label) if b]
+    return BulkDeletePreview(
+        period=period,
+        txns=txns,
+        total=sum(t.amount for t in txns),
+        balance_impacts=balance_impacts,
+        filter_summary=" · ".join(bits),
+    )
 
 
 async def soft_delete(
@@ -784,6 +927,111 @@ async def set_balance(
         snapshot=None, source=source, batch_id=batch,
     )  # fmt: skip
     return acc, current, actual, txn, batch
+
+
+# --------------------------------------------------------------------------- holdings & valuation
+
+
+async def set_holding(
+    session: AsyncSession,
+    account: str,
+    asset: str,
+    quantity: Decimal,
+    *,
+    now: datetime,
+    source: str = "telegram",
+) -> tuple[Account, Holding]:
+    acc = await resolve_account(session, account)
+    sym = asset.strip().upper()
+    if not sym:
+        raise FinanceError("nama aset tidak boleh kosong")
+    if quantity < 0:
+        raise FinanceError("quantity tidak boleh negatif")
+    row = await session.scalar(
+        select(Holding).where(Holding.account_id == acc.id, Holding.asset == sym)
+    )
+    batch = uuid.uuid4()
+    if row is None:
+        row = Holding(account_id=acc.id, asset=sym, quantity=quantity, updated_at=now)
+        session.add(row)
+        await session.flush()
+        await record(
+            session,
+            module=MODULE,
+            action="create",
+            entity="holding",
+            entity_id=row.id,
+            snapshot=None,
+            source=source,
+            batch_id=batch,
+        )
+    else:
+        before = {"id": row.id, "account_id": row.account_id, "asset": row.asset, "quantity": str(row.quantity)}
+        row.quantity = quantity
+        row.updated_at = now
+        await record(
+            session,
+            module=MODULE,
+            action="update",
+            entity="holding",
+            entity_id=row.id,
+            snapshot=before,
+            source=source,
+            batch_id=batch,
+        )
+    await session.flush()
+    return acc, row
+
+
+async def list_holdings(
+    session: AsyncSession, account_id: int | None = None
+) -> list[tuple[Account, Holding]]:
+    stmt = (
+        select(Account, Holding)
+        .join(Holding, Holding.account_id == Account.id)
+        .where(Account.is_active.is_(True))
+        .order_by(Account.id, Holding.asset)
+    )
+    if account_id is not None:
+        stmt = stmt.where(Account.id == account_id)
+    return list((await session.execute(stmt)).all())
+
+
+async def record_valuation(
+    session: AsyncSession,
+    account_id: int,
+    target_value: int,
+    *,
+    now: datetime,
+    description: str = "Valuasi harian",
+) -> Transaction | None:
+    """Buat transaksi valuation sebesar selisih nilai baru terhadap saldo bot saat ini."""
+    current = await current_balance(session, account_id)
+    diff = target_value - current
+    if diff == 0:
+        return None
+    txn = Transaction(
+        type="valuation",
+        amount=abs(diff),
+        adjust_sign=1 if diff > 0 else -1,
+        account_id=account_id,
+        description=description,
+        occurred_at=now,
+        source="recurring",
+    )
+    session.add(txn)
+    await session.flush()
+    await record(
+        session,
+        module=MODULE,
+        action="create",
+        entity="transaction",
+        entity_id=txn.id,
+        snapshot=None,
+        source="scheduler",
+        batch_id=uuid.uuid4(),
+    )
+    return txn
 
 
 # --------------------------------------------------------------------------- undo

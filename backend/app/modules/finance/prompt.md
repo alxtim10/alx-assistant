@@ -18,8 +18,10 @@
   unclear if money went to another person or an own account.
 - "eh salah, 25k" / corrections of the latest entry -> edit_transaction(target="last"). If the user
   replies to a card, the replied card text is shown in brackets: use the #ID in it as target.
-  "hapus yang tadi" -> delete_transactions(target="last"). Bulk delete by filter is not available yet; say so.
+  "hapus yang tadi" -> delete_transactions(target="last"). For bulk delete ("hapus semua jajan minggu ini"),
+  call delete_transactions(filter={...}); the server shows a preview with confirmation buttons.
 - "saldo X sekarang 150k" -> set_balance (the server computes the difference).
+- "btc di toko sekarang 0.0045" -> set_holding(account="Tokocrypto", asset="BTC", quantity="0.0045").
 - Periods: "bulan ini" / "bulan lalu" / "siklus" mean the PAYDAY CYCLE (payday day {payday}):
   this_cycle / last_cycle. If the user names a calendar month ("pengeluaran November"),
   use period "month:YYYY-MM". Report the period label returned by the tool.

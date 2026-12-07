@@ -20,9 +20,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.audit import models as _audit_models  # noqa: F401
+from app.core.confirmations import models as _confirmations_models  # noqa: F401
 from app.core.memory import models as _memory_models  # noqa: F401
+from app.core.scheduler import models as _scheduler_models  # noqa: F401
 from app.db import Base, make_session_factory
 from app.modules.finance import models as _finance_models  # noqa: F401
+from app.modules.reminders import models as _reminders_models  # noqa: F401
 from app.modules.finance.seed import SeedFile, apply_seed
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -161,8 +164,10 @@ async def pg_session_factory(pg_url):
     async with sf() as s:
         await s.execute(
             text(
-                "TRUNCATE messages, audit_log, installment_schedule, installment_plans, "
-                "transactions, categories, accounts, finance_settings RESTART IDENTITY CASCADE"
+                "TRUNCATE holdings, merchant_rules, reminder_runs, reminders, pending_actions, "
+                "scheduled_jobs, telegram_updates, messages, audit_log, installment_schedule, "
+                "installment_plans, transactions, categories, accounts, finance_settings "
+                "RESTART IDENTITY CASCADE"
             )
         )
         await s.commit()

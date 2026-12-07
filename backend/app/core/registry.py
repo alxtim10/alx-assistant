@@ -11,16 +11,19 @@ from app.core.contracts import (  # noqa: F401  (re-export)
     CallbackContext,
     CallbackResult,
     CommandContext,
+    JobContext,
     JobSpec,
     Module,
+    PendingRequest,
     Reply,
     Tool,
     ToolContext,
     ToolResult,
 )
 from app.modules.finance.module import build_module as _build_finance
+from app.modules.reminders.module import build_module as _build_reminders
 
-ACTIVE_MODULES: list[Module] = [_build_finance()]
+ACTIVE_MODULES: list[Module] = [_build_finance(), _build_reminders()]
 
 
 def collect_tools(modules: list[Module]) -> list[Tool]:

@@ -30,5 +30,9 @@ async def telegram_webhook(request: Request) -> dict[str, bool]:
     if update is None:
         raise HTTPException(status_code=400, detail="bad request")
 
-    request.app.state.processor.submit(update)
+    processor = request.app.state.processor
+    if hasattr(processor, "enqueue"):
+        await processor.enqueue(update, data)
+    else:
+        processor.submit(update)
     return {"ok": True}

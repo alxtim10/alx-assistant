@@ -38,6 +38,8 @@ class Settings(BaseSettings):
 
     # Perilaku LLM / konteks
     context_messages: int = 20
+    context_hours: int = 6
+    recovery_window_minutes: int = 10
     llm_max_rounds: int = 5
     llm_timeout_seconds: float = 30.0
 
