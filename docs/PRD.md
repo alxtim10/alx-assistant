@@ -113,19 +113,24 @@ Argumen tool divalidasi Pydantic sebelum menyentuh database. Kalau validasi gaga
 ### Alur satu pesan
 
 1. `POST /tg/webhook` masuk; cek secret token dan user ID. Selain pemilik: diabaikan.
-2. Pesan disimpan ke `messages`.
-3. Diawali `/`: dijalankan oleh command handler tanpa LLM, lalu selesai.
-4. Selain itu: susun prompt (core + prompt semua modul + `user_facts` + 20 pesan terakhir) dan kirim ke Gemini bersama definisi tools.
-5. Loop maksimal 5 putaran: tool call divalidasi lalu dijalankan (atau dijadikan `pending_action`), hasilnya dikirim balik ke LLM; balasan teks mengakhiri loop.
-6. Card atau balasan dikirim ke Telegram dan disimpan ke `messages`.
+2. `update_id` disimpan ke tabel `telegram_updates` (UNIQUE). Kalau sudah ada, berarti Telegram mengirim ulang: balas 200 dan berhenti. Berlaku juga untuk tekanan tombol (callback query).
+3. Webhook langsung membalas 200 OK. Pemrosesan berjalan di background task dengan lock per chat, supaya urutan pesan terjaga.
+4. Pesan disimpan ke `messages`.
+5. Diawali `/`: dijalankan oleh command handler tanpa LLM, lalu selesai.
+6. Selain itu: susun prompt (core + prompt semua modul + `user_facts` + maksimal 20 pesan teks dari 6 jam terakhir + pesan yang di-reply, berapa pun umurnya). `tool_payload` di history dikirim dalam bentuk ringkas.
+7. Loop maksimal 5 putaran: tool call divalidasi lalu dijalankan (atau dijadikan `pending_action`), hasilnya dikirim balik ke LLM; balasan teks mengakhiri loop.
+8. Card atau balasan dikirim ke Telegram dan disimpan ke `messages` beserta jumlah token dan latency; status update menjadi `done`.
+9. Saat service start, update berstatus `pending` yang umurnya kurang dari 10 menit diproses ulang, supaya pesan tidak hilang kalau service restart di tengah proses.
 
 ### Memory
 
 | Lapisan | Penyimpanan | Cara dipakai |
 | --- | --- | --- |
-| Jangka pendek | `messages` (role, content, tool\_payload JSONB, telegram\_msg\_id) | 20 pesan terakhir ikut di setiap request |
+| Jangka pendek | `messages` (role, msg\_type, content, tool\_payload JSONB, is\_error, telegram\_msg\_id, model, input\_tokens, output\_tokens, thinking\_tokens, latency\_ms) | Maksimal 20 pesan teks dari 6 jam terakhir + pesan yang di-reply; tool\_payload dikirim ringkas |
 | Jangka panjang | `user_facts` (fact, created\_at) | Selalu masuk system prompt; diisi lewat tool `remember_fact` |
 | Data | Tabel tiap modul | Tidak pernah ditempel ke prompt; diambil lewat tools |
+
+Biaya API Gemini dihitung di dashboard (M4) dari kolom token dan tabel harga di config. Harga tidak di-hardcode di kode, karena bisa berubah.
 
 ### Scheduler
 
@@ -141,7 +146,7 @@ Setiap ubah dan hapus dicatat di `audit_log` (waktu, modul, aksi, ID, snapshot J
 
 ## Modul Finance
 
-Finance mencatat setiap pergerakan uang sebagai satu dari empat tipe transaksi (expense, income, transfer, adjustment). Dari situ saldo per akun, total utang, dan net worth dihitung.
+Finance mencatat setiap pergerakan uang sebagai satu dari lima tipe transaksi (expense, income, transfer, adjustment, valuation). Dari situ saldo per akun, total utang, dan net worth dihitung.
 
 ### Akun awal
 
@@ -249,7 +254,7 @@ accounts      id, name, type (cash|bank|ewallet|investment|credit_card|paylater|
 
 categories    id, name, kind (expense|income), parent_id NULL, icon
 
-transactions  id, type (expense|income|transfer|adjustment),
+transactions  id, type (expense|income|transfer|adjustment|valuation),
               amount BIGINT CHECK (amount > 0),
               account_id, to_account_id NULL,   -- hanya untuk transfer
               category_id NULL,                 -- null untuk transfer/adjustment
@@ -259,7 +264,9 @@ transactions  id, type (expense|income|transfer|adjustment),
               message_id NULL,                  -- pesan chat yang membuatnya
               created_at, updated_at, deleted_at
 
-merchant_rules        pattern, category_id, account_id NULL
+merchant_rules        pattern, category_id, account_id NULL   -- M2
+
+holdings              account_id, asset, quantity NUMERIC     -- M2, mis. BTC di Tokocrypto
 
 installment_plans     id, account_id, description, principal, tenor_months,
                       monthly_amount, monthly_fee, first_due_date, status
@@ -282,6 +289,13 @@ Saldo tidak disimpan. View `account_balances` menghitung: saldo awal + income + 
 | "cair spinjam 2jt ke BCA" | Transfer SPinjam → BCA (utang bertambah, bukan income) |
 
 Pembelian dengan cicilan dihitung penuh pada bulan pembelian. Dashboard tetap menampilkan view cash flow untuk melihat uang yang benar-benar keluar dari bank.
+
+### Valuasi harian & aturan merchant (M2)
+
+- **Tokocrypto disimpan sebagai jumlah aset** di tabel `holdings`: BTC 0,00400912 plus saldo rupiah Rp100.000. Job harian pukul 07:00 mengambil harga BTC/IDR dari API publik (misalnya Indodax atau CoinGecko) dan membuat transaksi `valuation` sebesar selisih nilai baru dengan saldo bot.
+- **Valuation masuk net worth, tapi tidak masuk laporan pengeluaran atau pemasukan.** Kalau API harga gagal, job dilewati hari itu, nilai terakhir tetap dipakai, dan pemilik dikabari.
+- Jumlah koin diubah lewat chat ("btc di toko sekarang 0.0045") dengan tool `set_holding`. Bibit tetap manual lewat `set_balance`.
+- **Aturan merchant:** setiap koreksi kategori (tombol Kategori atau lewat chat) menyimpan merchant atau deskripsi yang dinormalisasi beserta kategorinya ke `merchant_rules`. Rule diterapkan setelah LLM menebak: kalau cocok, kategori dari rule yang dipakai. Satu koreksi cukup untuk membuat rule; rule yang salah bisa dihapus di dashboard.
 
 ### Tools
 
@@ -605,11 +619,11 @@ Urutannya Telegram dulu, dashboard belakangan, Ops paling akhir. Setelah 1–2 m
 | --- | --- | --- |
 | M0 · Fondasi | Repo, config, DB + Alembic, FastAPI, webhook + whitelist, Caddy, systemd, tabel `messages`, LLM loop tanpa tool | Bot online di `assistant.alxtim.my.id` dan bisa diajak ngobrol |
 | M1 · Finance inti | Seed akun dan kategori, log/edit/hapus/undo, card + tombol, transfer, `set_balance`, `/today` `/month` `/balance`, backup harian, rencana cicilan dari seed, command /cicilan dengan proyeksi per bulan, pencocokan pembayaran cicilan | Pengeluaran harian dicatat lewat bot; backup pertama berhasil di-restore |
-| M2 · Reminders + scheduler | CRUD reminder, snooze, preview cron, recap malam, reminder jatuh tempo cicilan H-3, `pending_actions` | "Ingetin…" berjalan dan recap harian masuk |
+| M2 · Reminders + scheduler | Hardening webhook (idempotency update\_id, background task + lock per chat, batas konteks 6 jam, catat token & latency), CRUD reminder, snooze, preview cron, recap malam, reminder jatuh tempo cicilan H-3, merchant\_rules, holdings + valuasi harian Tokocrypto, `pending_actions` | "Ingetin…" berjalan, recap harian masuk, pesan tidak pernah tercatat dobel, nilai Tokocrypto ter-update otomatis |
 | M3 · Notes + memory | Simpan, tambah, cari (full-text), resolusi "ini", `user_facts` + `remember_fact` | "Catet dong" berjalan dan bot memakai fakta yang diingat |
 | M4 · Dashboard v1 | Login, overview, transaksi, akun, kategori, reminders, notes, memory, trash | Data bisa dirapikan dari browser |
 | M5 · Ops | Allowlist, tombol konfirmasi, `command_runs`, user Linux + sudoers, reminder `run_action` | Cek dan restart service dari chat dengan aman |
-| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, aturan merchant, laporan, budget | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
+| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, laporan, budget | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
 
 Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, Google Calendar, pelacakan piutang.
 
@@ -629,6 +643,6 @@ Open questions:
 
 - [ ] Tujuan backup: object storage atau file terenkripsi yang dikirim ke Telegram?
 - [ ] Jam recap malam: 22:00 (sudah diputuskan).
-- [ ] Tanggal cetak tagihan dan jatuh tempo Credit Card serta SPayLater.
+- [ ] SPayLater jatuh tempo tanggal 11 bulan berikutnya; Credit Card tidak dilacak saldonya (sudah diputuskan).
 - [ ] Nilai Bibit dan Tokocrypto: di-update manual (`set_balance`) atau dibantu reminder mingguan?
-- [ ] Model Gemini yang dipakai: dipilih setelah uji parsing slang di M1.
+- [ ] Model Gemini: gemini-3.8-flash (sudah diputuskan).

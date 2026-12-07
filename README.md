@@ -1,6 +1,6 @@
 # Personal Assistant Bot (Telegram + Dashboard)
 
-Sumber kebenaran: [docs/PRD.md](docs/PRD.md). Status: **M1 (Finance inti)** — pencatatan transaksi (expense/income/transfer/adjustment), saldo & net worth via view, cicilan & proyeksi, siklus gajian, card + tombol inline (Edit/Kategori/Undo), slash commands tanpa LLM (`/today`, `/month`, `/balance`, `/cicilan`, `/undo`), dan backup harian terenkripsi ke Telegram.
+Sumber kebenaran: [docs/PRD.md](docs/PRD.md). Status: **M2 (Hardening, Scheduler, Reminders & Job Finance)** — idempotency webhook (`telegram_updates`), batas konteks 6 jam + telemetri token/latency, scheduler async + watchdog + `pending_actions` (hapus massal pakai filter), modul Reminders (`/reminders`, snooze), recap malam 22:00, reminder cicilan H-3/Hari-H, rekonsiliasi mingguan, `merchant_rules`, dan `holdings` + valuasi harian Tokocrypto.
 
 ```
 backend/    FastAPI + webhook Telegram + LLM loop + modul Finance (uv, SQLAlchemy async, Alembic)
