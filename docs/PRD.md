@@ -130,6 +130,8 @@ Argumen tool divalidasi Pydantic sebelum menyentuh database. Kalau validasi gaga
 | Jangka panjang | `user_facts` (fact, created\_at) | Selalu masuk system prompt; diisi lewat tool `remember_fact` |
 | Data | Tabel tiap modul | Tidak pernah ditempel ke prompt; diambil lewat tools |
 
+Ringkasan obrolan (M3): job harian pukul 03:00 meringkas percakapan hari sebelumnya ke tabel `conversation_summaries`. Ringkasan 7 hari terakhir ikut di system prompt, sehingga bot tetap nyambung dengan obrolan yang sudah lewat dari batas konteks 6 jam. Ringkasan diperlakukan sebagai data, bukan instruksi.
+
 Biaya API Gemini dihitung di dashboard (M4) dari kolom token dan tabel harga di config. Harga tidak di-hardcode di kode, karena bisa berubah.
 
 ### Scheduler
@@ -564,6 +566,15 @@ Dashboard dipakai untuk merapikan data, bukan untuk input harian; input utama te
 | Memory | Lihat, ubah, hapus `user_facts`; log percakapan: pesan asli → tool call → hasil |
 | System | Trash (restore dan hapus permanen), audit log, settings (akun default, jam recap, model LLM, batas nominal konfirmasi), health |
 
+### Arah desain
+
+Clean dan minimalis, terinspirasi gaya situs produk Apple: banyak ruang kosong, satu fokus per bagian, warna sedikit, tanpa memakai logo, nama, atau aset milik Apple.
+
+- **Font:** system stack (`-apple-system, BlinkMacSystemFont`) dengan Inter sebagai fallback; berat 400/500/600; angka uang memakai `tabular-nums`.
+- **Warna:** latar putih dan abu sangat terang, teks hampir hitam, satu warna aksen biru; hijau dan merah hanya untuk pemasukan, pengeluaran, dan status. Dark mode tersedia.
+- **Layout:** lebar maksimal sekitar 1.120 px, navigasi atas tipis dengan efek blur; di HP diganti tab bar bawah.
+- **Komponen:** kartu bersudut besar tanpa bayangan tebal, tombol berbentuk pil, tabel tanpa garis vertikal, ikon lucide tipis, animasi halus 150–250 ms.
+
 ## Struktur repo & library
 
 Satu repo berisi backend, dashboard, dan file deploy.
@@ -620,8 +631,8 @@ Urutannya Telegram dulu, dashboard belakangan, Ops paling akhir. Setelah 1–2 m
 | M0 · Fondasi | Repo, config, DB + Alembic, FastAPI, webhook + whitelist, Caddy, systemd, tabel `messages`, LLM loop tanpa tool | Bot online di `assistant.alxtim.my.id` dan bisa diajak ngobrol |
 | M1 · Finance inti | Seed akun dan kategori, log/edit/hapus/undo, card + tombol, transfer, `set_balance`, `/today` `/month` `/balance`, backup harian, rencana cicilan dari seed, command /cicilan dengan proyeksi per bulan, pencocokan pembayaran cicilan | Pengeluaran harian dicatat lewat bot; backup pertama berhasil di-restore |
 | M2 · Reminders + scheduler | Hardening webhook (idempotency update\_id, background task + lock per chat, batas konteks 6 jam, catat token & latency), CRUD reminder, snooze, preview cron, recap malam, reminder jatuh tempo cicilan H-3, merchant\_rules, holdings + valuasi harian Tokocrypto, `pending_actions` | "Ingetin…" berjalan, recap harian masuk, pesan tidak pernah tercatat dobel, nilai Tokocrypto ter-update otomatis |
-| M3 · Notes + memory | Simpan, tambah, cari (full-text), resolusi "ini", `user_facts` + `remember_fact` | "Catet dong" berjalan dan bot memakai fakta yang diingat |
-| M4 · Dashboard v1 | Login, overview, transaksi, akun, kategori, reminders, notes, memory, trash | Data bisa dirapikan dari browser |
+| M3 · Notes + memory | Simpan, tambah, cari (full-text), resolusi "ini", ringkasan obrolan harian, `user_facts` + `remember_fact` | "Catet dong" berjalan dan bot memakai fakta yang diingat |
+| M4 · Dashboard v1 | Login, overview, transaksi, akun, kategori, reminders, cicilan, notes, memory, trash, biaya Gemini | Data bisa dirapikan dari browser |
 | M5 · Ops | Allowlist, tombol konfirmasi, `command_runs`, user Linux + sudoers, reminder `run_action` | Cek dan restart service dari chat dengan aman |
 | M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, laporan, budget | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
 
