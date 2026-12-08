@@ -568,10 +568,10 @@ Dashboard dipakai untuk merapikan data, bukan untuk input harian; input utama te
 
 ### Arah desain
 
-Clean dan minimalis, terinspirasi gaya situs produk Apple: banyak ruang kosong, satu fokus per bagian, warna sedikit, tanpa memakai logo, nama, atau aset milik Apple.
+Clean dan minimalis seperti situs produk Apple, dengan warna dan animasi bergaya Stripe: banyak ruang kosong, satu fokus per bagian, warna sedikit, tanpa memakai logo, nama, atau aset milik Apple.
 
 - **Font:** system stack (`-apple-system, BlinkMacSystemFont`) dengan Inter sebagai fallback; berat 400/500/600; angka uang memakai `tabular-nums`.
-- **Warna:** latar putih dan abu sangat terang, teks hampir hitam, satu warna aksen biru; hijau dan merah hanya untuk pemasukan, pengeluaran, dan status. Dark mode tersedia.
+- **Warna:** latar putih dan abu sangat terang, teks hampir hitam, aksen indigo, gradien bergerak (indigo, ungu, cyan, peach, pink) hanya di kartu hero dan halaman login; hijau dan merah hanya untuk pemasukan, pengeluaran, dan status. Dark mode tersedia.
 - **Layout:** lebar maksimal sekitar 1.120 px, navigasi atas tipis dengan efek blur; di HP diganti tab bar bawah.
 - **Komponen:** kartu bersudut besar tanpa bayangan tebal, tombol berbentuk pil, tabel tanpa garis vertikal, ikon lucide tipis, animasi halus 150–250 ms.
 
