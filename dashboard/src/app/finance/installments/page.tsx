@@ -3,7 +3,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { BarChart } from "@/components/bar-chart";
+import { ConfettiBurst, Toast } from "@/components/confetti";
+import { CountUp } from "@/components/count-up";
+import { PageHeader } from "@/components/page-header";
+import { ProgressRing } from "@/components/progress-ring";
 import { AppShell } from "@/components/shell";
+import { InstallmentsSkeleton } from "@/components/skeleton";
+import { TiltCard } from "@/components/tilt-card";
 import { Badge, Button, Card, EmptyState } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatRupiah } from "@/lib/format";
@@ -39,6 +45,8 @@ interface InstallmentsResponse {
 export default function InstallmentsPage() {
   const [data, setData] = useState<InstallmentsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confetti, setConfetti] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const res = await api<InstallmentsResponse>("/api/finance/installments");
@@ -49,13 +57,25 @@ export default function InstallmentsPage() {
     load().catch((e) => setError(e.message));
   }, [load]);
 
-  const togglePaid = async (sched: ScheduleRow) => {
+  const togglePaid = async (plan: PlanItem, sched: ScheduleRow) => {
     setError(null);
     try {
-      await api(`/api/finance/installments/schedule/${sched.id}/mark-paid`, {
+      const res = await api<{
+        id: number;
+        paid: boolean;
+        plan_paid_off?: boolean;
+        plan_description?: string;
+      }>(`/api/finance/installments/schedule/${sched.id}/mark-paid`, {
         method: "POST",
         body: JSON.stringify({ paid: !sched.paid }),
       });
+
+      const willCompletePlan =
+        !sched.paid && plan.schedules.filter((s) => !s.paid && s.id !== sched.id).length === 0;
+      if (res.plan_paid_off || willCompletePlan) {
+        setConfetti(true);
+        setToastMsg(`${res.plan_description || plan.description} lunas`);
+      }
       await load();
     } catch (err: any) {
       setError(err.message);
@@ -64,85 +84,141 @@ export default function InstallmentsPage() {
 
   return (
     <AppShell>
+      <ConfettiBurst active={confetti} onDone={() => setConfetti(false)} />
+      <Toast message={toastMsg} onClose={() => setToastMsg(null)} />
+
       <div className="space-y-8">
-        <div>
-          <h1 className="text-[32px] font-semibold title-tight">Cicilan</h1>
-          {data && (
-            <p className="text-[15px] text-[var(--muted)] tabular-nums">
-              Total sisa semua cicilan: {formatRupiah(data.total_remaining)}
-            </p>
-          )}
-        </div>
+        <PageHeader
+          title="Cicilan"
+          subtitle={
+            data
+              ? `Total sisa semua cicilan: ${formatRupiah(data.total_remaining)}`
+              : "Memuat ringkasan cicilan..."
+          }
+        />
 
         {error && (
-          <Card className="py-3">
+          <Card className="py-3" interactive={false}>
             <p className="text-[14px] text-[var(--negative)]">{error}</p>
           </Card>
         )}
 
         {!data ? (
-          <p className="text-[15px] text-[var(--muted)]">Memuat cicilan...</p>
+          <InstallmentsSkeleton />
         ) : data.plans.length === 0 ? (
           <Card>
             <EmptyState message="Tidak ada cicilan aktif." />
           </Card>
         ) : (
           <>
+            {/* Horizontal monthly timeline with payoff marker */}
             {data.projection.length > 0 && (
-              <Card className="space-y-4">
-                <h2 className="text-[17px] font-semibold">Proyeksi cicilan per bulan</h2>
+              <Card className="bento-enter space-y-4" style={{ "--stagger": 0 } as React.CSSProperties}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[17px] font-semibold">Timeline cicilan per bulan</h2>
+                  <span className="text-[13px] text-[var(--muted)] tabular-nums">
+                    Lunas {data.projection[data.projection.length - 1].label}
+                  </span>
+                </div>
                 <BarChart
                   data={data.projection.map((p) => ({ label: p.label, value: p.total }))}
+                  highlightLast
                 />
               </Card>
             )}
 
-            <div className="space-y-5">
-              {data.plans.map((p) => (
-                <Card key={p.id} className="space-y-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <h2 className="text-[17px] font-semibold">
-                        {p.description}{" "}
-                        <span className="font-normal text-[var(--muted)]">({p.account_name})</span>
-                      </h2>
-                      <p className="text-[13px] text-[var(--muted)] tabular-nums">
-                        {p.monthly_amount ? `${formatRupiah(p.monthly_amount)}/bln · ` : "Bervariasi · "}
-                        sisa {p.remaining_count}× · lunas {p.last_due_label}
-                      </p>
-                    </div>
-                    <p className="text-[20px] font-semibold tabular-nums">
-                      {formatRupiah(p.remaining_total)}
-                    </p>
-                  </div>
+            {/* Satu kartu per cicilan dengan cincin progres */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {data.plans.map((p, idx) => {
+                const totalCount = p.schedules.length;
+                const paidCount = p.schedules.filter((s) => s.paid).length;
+                const progress = totalCount > 0 ? paidCount / totalCount : 1;
+                const isDone = p.remaining_count === 0 || p.status === "paid";
 
-                  <div className="divide-y divide-[var(--border)]/40">
-                    {p.schedules.map((s) => (
-                      <div key={s.id} className="flex items-center justify-between py-2.5 gap-3 text-[14px]">
-                        <div className="flex items-center gap-3">
-                          <span className="w-28">{s.due_label}</span>
-                          {s.paid ? (
-                            <Badge tone="positive">Lunas</Badge>
-                          ) : (
-                            <Badge>Belum lunas</Badge>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-4">
-                          <span className="tabular-nums font-medium">{formatRupiah(s.amount)}</span>
-                          <Button
-                            size="sm"
-                            variant={s.paid ? "ghost" : "secondary"}
-                            onClick={() => togglePaid(s)}
+                return (
+                  <div
+                    key={p.id}
+                    className="bento-enter"
+                    style={{ "--stagger": Math.min(idx + 1, 5) } as React.CSSProperties}
+                  >
+                    <TiltCard className="h-full rounded-[20px]">
+                      <Card className="h-full space-y-5" interactive={false}>
+                        <div className="flex items-start gap-4">
+                          <ProgressRing
+                            progress={progress}
+                            size={82}
+                            strokeWidth={7}
+                            color={isDone ? "var(--positive)" : "var(--accent)"}
+                            className="shrink-0"
                           >
-                            <Check size={15} strokeWidth={1.5} />
-                            <span>{s.paid ? "Batalkan" : "Tandai Lunas"}</span>
-                          </Button>
+                            <span className="text-[15px] font-semibold tabular-nums leading-none">
+                              {paidCount}/{totalCount}
+                            </span>
+                            <span className="text-[11px] text-[var(--muted)] mt-0.5">kali</span>
+                          </ProgressRing>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <h2 className="text-[17px] font-semibold truncate">
+                                {p.description}{" "}
+                                <span className="font-normal text-[var(--muted)]">
+                                  ({p.account_name})
+                                </span>
+                              </h2>
+                              {isDone && <Badge tone="positive">Lunas</Badge>}
+                            </div>
+                            <p className="text-[13px] text-[var(--muted)] tabular-nums mt-0.5">
+                              {p.monthly_amount
+                                ? `${formatRupiah(p.monthly_amount)}/bln · `
+                                : "Bervariasi · "}
+                              {isDone
+                                ? "Semua jadwal lunas"
+                                : `sisa ${p.remaining_count}× · lunas ${p.last_due_label}`}
+                            </p>
+                            <p className="text-[22px] font-semibold title-tight tabular-nums mt-2">
+                              <CountUp
+                                value={p.remaining_total}
+                                formatter={(n) => formatRupiah(n)}
+                              />
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+
+                        <div className="divide-y divide-[var(--border)]/50 border-t border-[var(--border)]/50 pt-2">
+                          {p.schedules.map((s) => (
+                            <div
+                              key={s.id}
+                              className="flex items-center justify-between py-2.5 gap-3 text-[14px]"
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <span className="w-24 text-[var(--muted)]">{s.due_label}</span>
+                                {s.paid ? (
+                                  <Badge tone="positive">Lunas</Badge>
+                                ) : (
+                                  <Badge>Belum lunas</Badge>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className="tabular-nums font-medium">
+                                  {formatRupiah(s.amount)}
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant={s.paid ? "ghost" : "secondary"}
+                                  onClick={() => togglePaid(p, s)}
+                                >
+                                  <Check size={14} strokeWidth={1.6} />
+                                  <span>{s.paid ? "Batalkan" : "Lunas"}</span>
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </Card>
+                    </TiltCard>
                   </div>
-                </Card>
-              ))}
+                );
+              })}
             </div>
           </>
         )}
