@@ -55,6 +55,7 @@ class JobContext:
     chat_id: int
     now: datetime
     settings: Any
+    llm: Any = None
 
 
 @dataclass

@@ -25,6 +25,7 @@ from app.core.memory import models as _memory_models  # noqa: F401
 from app.core.scheduler import models as _scheduler_models  # noqa: F401
 from app.db import Base, make_session_factory
 from app.modules.finance import models as _finance_models  # noqa: F401
+from app.modules.notes import models as _notes_models  # noqa: F401
 from app.modules.reminders import models as _reminders_models  # noqa: F401
 from app.modules.finance.seed import SeedFile, apply_seed
 
@@ -164,7 +165,8 @@ async def pg_session_factory(pg_url):
     async with sf() as s:
         await s.execute(
             text(
-                "TRUNCATE holdings, merchant_rules, reminder_runs, reminders, pending_actions, "
+                "TRUNCATE notes, user_facts, conversation_summaries, "
+                "holdings, merchant_rules, reminder_runs, reminders, pending_actions, "
                 "scheduled_jobs, telegram_updates, messages, audit_log, installment_schedule, "
                 "installment_plans, transactions, categories, accounts, finance_settings "
                 "RESTART IDENTITY CASCADE"

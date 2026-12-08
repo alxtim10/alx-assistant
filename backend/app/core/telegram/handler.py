@@ -18,7 +18,7 @@ from app.core import registry
 from app.core.confirmations import service as confirmations_service
 from app.core.llm.client import LLMClient, LLMError, LLMUsage
 from app.core.llm.loop import run_llm_loop
-from app.core.llm.prompt import build_system_prompt
+from app.core.llm.prompt import build_system_prompt_with_budget
 from app.core.memory.messages import (
     add_message,
     find_by_telegram_id,
@@ -26,6 +26,7 @@ from app.core.memory.messages import (
     summarize_tool_payload,
     to_llm_messages,
 )
+from app.modules.memory.service import facts_for_prompt, recent_summaries_for_prompt
 from app.core.memory.models import TelegramUpdate
 from app.core.registry import (
     CallbackContext,
@@ -248,6 +249,22 @@ class UpdateProcessor:
                 await self._command(session, chat_id, text)
                 return
 
+            if getattr(message, "forward_origin", None) is not None:
+                fwd_msg = await add_message(
+                    session, role="user", content=text, msg_type="forward",
+                    telegram_msg_id=message.message_id, created_at=self.clock(),
+                )  # fmt: skip
+                await self._reply_card(
+                    session,
+                    chat_id,
+                    Reply(
+                        "📌 Simpan pesan terusan ini ke notes?",
+                        [[("✅ Ya", f"note:fyes:{fwd_msg.id}"), ("❌ Nggak", f"note:fno:{fwd_msg.id}")]],
+                    ),
+                    msg_type="notice",
+                )
+                return
+
             # Reply ke card/pesan: sertakan teks yang di-reply (berapa pun umurnya) supaya LLM tahu targetnya
             replied = message.reply_to_message
             quoted = getattr(replied, "text", None)
@@ -388,12 +405,30 @@ class UpdateProcessor:
                 max_age_hours=self.settings.context_hours,
                 now=now,
             )
+            llm_history = to_llm_messages(rows)
             prompts = await collect_dynamic_prompts(session, self.modules)
-            system = build_system_prompt(
-                self.settings.bot_name, self.modules, now=now, prompts=prompts
+            user_facts = await facts_for_prompt(session)
+            summaries = await recent_summaries_for_prompt(session, now=now)
+            system, budget = build_system_prompt_with_budget(
+                self.settings.bot_name,
+                self.modules,
+                now=now,
+                user_facts=user_facts,
+                summaries=summaries,
+                prompts=prompts,
+                history_messages=llm_history,
+            )
+            log.debug(
+                "prompt_budget: total=%d (core=%d modules=%d facts=%d summaries=%d history=%d)",
+                budget.total,
+                budget.core,
+                budget.modules,
+                budget.facts,
+                budget.summaries,
+                budget.history,
             )
             result = await run_llm_loop(
-                self.llm, system, to_llm_messages(rows), self.modules,
+                self.llm, system, llm_history, self.modules,
                 max_rounds=self.settings.llm_max_rounds,
                 ctx=ToolContext(session, now, chat_id, message_id=user_msg_id),
             )  # fmt: skip

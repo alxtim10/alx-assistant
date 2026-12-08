@@ -21,9 +21,16 @@ from app.core.contracts import (  # noqa: F401  (re-export)
     ToolResult,
 )
 from app.modules.finance.module import build_module as _build_finance
+from app.modules.memory.module import build_module as _build_memory
+from app.modules.notes.module import build_module as _build_notes
 from app.modules.reminders.module import build_module as _build_reminders
 
-ACTIVE_MODULES: list[Module] = [_build_finance(), _build_reminders()]
+ACTIVE_MODULES: list[Module] = [
+    _build_finance(),
+    _build_reminders(),
+    _build_notes(),
+    _build_memory(),
+]
 
 
 def collect_tools(modules: list[Module]) -> list[Tool]:
