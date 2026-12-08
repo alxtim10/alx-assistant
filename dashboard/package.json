@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
+    "postbuild": "node -e \"const fs=require('fs'); fs.cpSync('.next/static','.next/standalone/.next/static',{recursive:true,force:true}); if(fs.existsSync('public')) fs.cpSync('public','.next/standalone/public',{recursive:true,force:true});\"",
     "start": "node .next/standalone/server.js"
   },
   "dependencies": {
