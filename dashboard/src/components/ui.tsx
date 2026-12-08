@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ChevronRight, X } from "lucide-react";
+import { ArrowRight, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -17,7 +17,7 @@ export function Button({
   size?: "sm" | "md";
 }) {
   const base =
-    "fade-slide inline-flex items-center justify-center gap-1.5 font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed";
+    "group fade-slide inline-flex items-center justify-center gap-1.5 font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed";
   const sizes = {
     sm: "h-8 px-3.5 text-[13px]",
     md: "h-9 px-4 text-[15px]",
@@ -49,27 +49,37 @@ export function TextLink({
     <a
       href={href}
       className={cn(
-        "inline-flex items-center gap-0.5 text-[15px] font-medium text-[var(--accent)] hover:underline",
+        "group inline-flex items-center gap-1 text-[14px] font-medium text-[var(--accent)] hover:text-[var(--accent-hover)]",
         className
       )}
     >
       <span>{children}</span>
-      <ChevronRight size={16} strokeWidth={1.5} />
+      <ArrowRight
+        size={15}
+        strokeWidth={1.75}
+        className="transition-transform duration-200 ease-out group-hover:translate-x-1"
+      />
     </a>
   );
 }
 
 export function Card({
   className,
+  interactive = true,
+  style,
   children,
 }: {
   className?: string;
+  interactive?: boolean;
+  style?: React.CSSProperties;
   children: React.ReactNode;
 }) {
   return (
     <div
+      style={style}
       className={cn(
-        "rounded-[18px] bg-[var(--surface)] p-6 sm:p-7 border border-transparent",
+        "rounded-[20px] bg-[var(--surface)] p-6 sm:p-7 border border-[var(--border)]/70",
+        interactive && "card-hover",
         className
       )}
     >
@@ -126,9 +136,11 @@ export function Textarea({
 
 export function Badge({
   tone = "neutral",
+  className,
   children,
 }: {
-  tone?: "neutral" | "positive" | "negative" | "accent";
+  tone?: "neutral" | "positive" | "negative" | "accent" | "warning";
+  className?: string;
   children: React.ReactNode;
 }) {
   const styles = {
@@ -136,9 +148,16 @@ export function Badge({
     positive: "bg-[var(--positive)]/12 text-[var(--positive)]",
     negative: "bg-[var(--negative)]/12 text-[var(--negative)]",
     accent: "bg-[var(--accent)]/12 text-[var(--accent)]",
+    warning: "bg-[var(--warning-bg)] text-[var(--warning)]",
   }[tone];
   return (
-    <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-[13px] font-medium", styles)}>
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full px-2.5 py-0.5 text-[13px] font-medium",
+        styles,
+        className
+      )}
+    >
       {children}
     </span>
   );

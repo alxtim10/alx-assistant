@@ -35,3 +35,36 @@ export function formatDateTime(iso: string | null | undefined): string {
   }).format(d);
   return `${formatDate(iso)} ${time}`;
 }
+
+export function wibGreeting(): string {
+  const hourStr = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    hour: "numeric",
+    hour12: false,
+  }).format(new Date());
+  const h = Number(hourStr);
+  if (h >= 4 && h < 11) return "Selamat pagi";
+  if (h >= 11 && h < 15) return "Selamat siang";
+  if (h >= 15 && h < 18) return "Selamat sore";
+  return "Selamat malam";
+}
+
+export function wibDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+export function formatDayHeading(iso: string): string {
+  const key = wibDateKey(iso);
+  const nowKey = wibDateKey(new Date().toISOString());
+  const yestKey = wibDateKey(new Date(Date.now() - 86_400_000).toISOString());
+  if (key === nowKey) return `Hari ini · ${formatDate(iso)}`;
+  if (key === yestKey) return `Kemarin · ${formatDate(iso)}`;
+  return formatDate(iso);
+}

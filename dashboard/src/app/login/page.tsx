@@ -3,8 +3,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Lock } from "lucide-react";
+import { MeshGradient } from "@/components/mesh-gradient";
 import { api } from "@/lib/api";
-import { Card } from "@/components/ui";
 
 declare global {
   interface Window {
@@ -84,30 +84,32 @@ export default function LoginPage() {
   }, [botUsername, router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4">
-      <Card className="w-full max-w-md text-center space-y-6 py-10">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--bg)] border border-[var(--border)]">
-          <Lock size={20} strokeWidth={1.5} className="text-[var(--accent)]" />
-        </div>
-        <div className="space-y-1.5">
-          <h1 className="text-[24px] font-semibold title-tight">{botName}</h1>
-          <p className="text-[15px] text-[var(--muted)]">
-            Masuk dengan akun Telegram pemilik untuk membuka dashboard.
-          </p>
-        </div>
+    <MeshGradient className="min-h-screen" scrimOpacity={0.28}>
+      <div className="min-h-screen flex items-center justify-center px-4 py-12">
+        <div className="bento-enter w-full max-w-md rounded-[22px] bg-[var(--bg)]/92 backdrop-blur-xl border border-white/25 p-8 sm:p-10 text-center space-y-6">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--accent)]/12 border border-[var(--accent)]/25">
+            <Lock size={20} strokeWidth={1.6} className="text-[var(--accent)]" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-[24px] font-semibold title-tight text-[var(--text)]">{botName}</h1>
+            <p className="text-[15px] text-[var(--muted)]">
+              Masuk dengan akun Telegram pemilik untuk membuka dashboard.
+            </p>
+          </div>
 
-        {loading ? (
-          <p className="text-[15px] text-[var(--muted)]">Memuat...</p>
-        ) : botUsername ? (
-          <div ref={widgetRef} className="flex justify-center min-h-[44px]" />
-        ) : (
-          <p className="text-[14px] text-[var(--negative)]">
-            TELEGRAM_BOT_USERNAME belum tersedia di server.
-          </p>
-        )}
+          {loading ? (
+            <div className="mx-auto h-11 w-52 rounded-full bg-[var(--border)]/60 skeleton-pulse" />
+          ) : botUsername ? (
+            <div ref={widgetRef} className="flex justify-center min-h-[44px]" />
+          ) : (
+            <p className="text-[14px] text-[var(--negative)]">
+              TELEGRAM_BOT_USERNAME belum tersedia di server.
+            </p>
+          )}
 
-        {error && <p className="text-[14px] text-[var(--negative)]">{error}</p>}
-      </Card>
-    </div>
+          {error && <p className="text-[14px] text-[var(--negative)]">{error}</p>}
+        </div>
+      </div>
+    </MeshGradient>
   );
 }

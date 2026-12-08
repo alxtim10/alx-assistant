@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,7 +18,7 @@ from app.core.memory.models import Message, UserFact
 from app.core.scheduler.engine import next_cron_time
 from app.core.scheduler.models import ScheduledJob
 from app.modules.finance import service as fin_svc
-from app.modules.finance.fmt import TZ, d_mon, d_mon_year
+from app.modules.finance.fmt import TZ, d_mon, d_mon_year, mon_year
 from app.modules.finance.models import (
     Account,
     Category,
@@ -95,10 +95,97 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
         )
     ).all()
 
+    # Siklus gajian & ringkasan cicilan + seri net worth 30 hari
+    payday_day = await fin_svc.get_payday(session)
+    cycle_start, cycle_end = cycle_bounds(cycle_start_for(today, payday_day), payday_day)
+
+    tracked_ids = {r.account_id for r in rep.rows}
+    start_30_date = today - timedelta(days=29)
+    hist_start_date = min(start_30_date, cycle_start)
+    hist_start_dt = datetime(hist_start_date.year, hist_start_date.month, hist_start_date.day, tzinfo=TZ)
+    hist_txns = (
+        await session.scalars(
+            select(Transaction).where(
+                Transaction.deleted_at.is_(None),
+                Transaction.type.in_(("expense", "income", "transfer", "adjustment")),
+                Transaction.occurred_at >= hist_start_dt,
+            )
+        )
+    ).all()
+
+    def _nw_effect(t: Transaction) -> int:
+        if t.type == "income":
+            return t.amount if t.account_id in tracked_ids else 0
+        if t.type == "expense":
+            return -t.amount if t.account_id in tracked_ids else 0
+        if t.type == "adjustment":
+            return ((t.adjust_sign or 1) * t.amount) if t.account_id in tracked_ids else 0
+        if t.type == "transfer":
+            out_amt = -t.amount if t.account_id in tracked_ids else 0
+            in_amt = t.amount if t.to_account_id in tracked_ids else 0
+            return out_amt + in_amt
+        return 0
+
+    net_worth_delta = 0
+    daily_delta: dict[date, int] = {}
+    for t in hist_txns:
+        eff = _nw_effect(t)
+        d_local = t.occurred_at.astimezone(TZ).date()
+        if d_local >= cycle_start:
+            net_worth_delta += eff
+        daily_delta[d_local] = daily_delta.get(d_local, 0) + eff
+
+    net_worth_series_rev: list[dict[str, Any]] = []
+    running = rep.net_worth
+    for i in range(30):
+        d_i = today - timedelta(days=i)
+        net_worth_series_rev.append({"date": d_i.isoformat(), "label": d_mon(d_i), "value": running})
+        running -= daily_delta.get(d_i, 0)
+    net_worth_series = list(reversed(net_worth_series_rev))
+
+    active_plans = (
+        await session.scalars(select(InstallmentPlan).where(InstallmentPlan.status == "active"))
+    ).all()
+    active_plan_ids = [p.id for p in active_plans]
+    all_scheds: list[InstallmentSchedule] = []
+    if active_plan_ids:
+        all_scheds = list(
+            (
+                await session.scalars(
+                    select(InstallmentSchedule).where(InstallmentSchedule.plan_id.in_(active_plan_ids))
+                )
+            ).all()
+        )
+    initial_total = sum(s.amount for s in all_scheds)
+    paid_total = sum(s.amount for s in all_scheds if s.paid_txn_id is not None)
+    unpaid_scheds = [s for s in all_scheds if s.paid_txn_id is None]
+    remaining_total = sum(s.amount for s in unpaid_scheds)
+    unpaid_dates = [s.due_date for s in unpaid_scheds]
+    max_due = max(unpaid_dates, default=None)
+    months_left = len({(d.year, d.month) for d in unpaid_dates})
+    active_count = len({s.plan_id for s in unpaid_scheds})
+
     return {
         "net_worth": rep.net_worth,
+        "net_worth_delta": net_worth_delta,
+        "net_worth_series": net_worth_series,
         "assets": rep.assets,
         "debt": rep.debt,
+        "payday": {
+            "day": payday_day,
+            "days_remaining": max(0, (cycle_end - today).days),
+            "cycle_days": max(1, (cycle_end - cycle_start).days),
+            "elapsed_days": max(0, (today - cycle_start).days),
+            "next_payday_label": d_mon(cycle_end),
+        },
+        "installment_summary": {
+            "initial_total": initial_total,
+            "paid_total": paid_total,
+            "remaining_total": remaining_total,
+            "months_left": months_left,
+            "payoff_label": mon_year(max_due) if max_due else None,
+            "active_count": active_count,
+        },
         "accounts": [
             {"id": r.account_id, "name": r.name, "type": r.type, "balance": r.balance}
             for r in rep.rows
@@ -121,6 +208,7 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
                 "account_name": acc_name,
                 "due_date": s.due_date.isoformat(),
                 "due_label": d_mon_year(s.due_date),
+                "days_until": (s.due_date - today).days,
                 "amount": s.amount,
             }
             for s, p, acc_name in bills_rows

@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { LayoutList, Plus, Table as TableIcon, Trash2 } from "lucide-react";
+import { PageHeader } from "@/components/page-header";
 import { AppShell } from "@/components/shell";
-import { Button, Card, EmptyState, Field, Input, Modal, Select } from "@/components/ui";
+import { TransactionsSkeleton } from "@/components/skeleton";
+import { SwipeRow } from "@/components/swipe-row";
+import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select } from "@/components/ui";
 import { api } from "@/lib/api";
-import { formatDate, formatRupiah } from "@/lib/format";
+import { getCategoryVisual } from "@/lib/categories";
+import { formatDate, formatDayHeading, formatRupiah, wibDateKey } from "@/lib/format";
 
 interface TxnItem {
   id: number;
@@ -38,10 +42,12 @@ interface CategoryItem {
 
 export default function TransactionsPage() {
   const [items, setItems] = useState<TxnItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
   const [periodLabel, setPeriodLabel] = useState("");
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [viewMode, setViewMode] = useState<"grouped" | "table">("grouped");
 
   const [period, setPeriod] = useState("this_cycle");
   const [typeFilter, setTypeFilter] = useState("");
@@ -78,21 +84,26 @@ export default function TransactionsPage() {
   }, [newAccId]);
 
   const loadTxns = useCallback(async () => {
-    const params = new URLSearchParams({ period, page: String(page), page_size: "25" });
-    if (typeFilter) params.set("type", typeFilter);
-    if (accountFilter) params.set("account_id", accountFilter);
-    if (categoryFilter) params.set("category_id", categoryFilter);
-    if (query.trim()) params.set("q", query.trim());
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ period, page: String(page), page_size: "25" });
+      if (typeFilter) params.set("type", typeFilter);
+      if (accountFilter) params.set("account_id", accountFilter);
+      if (categoryFilter) params.set("category_id", categoryFilter);
+      if (query.trim()) params.set("q", query.trim());
 
-    const res = await api<{
-      items: TxnItem[];
-      total: number;
-      period_label: string;
-    }>(`/api/finance/transactions?${params.toString()}`);
-    setItems(res.items);
-    setTotal(res.total);
-    setPeriodLabel(res.period_label);
-    setSelected([]);
+      const res = await api<{
+        items: TxnItem[];
+        total: number;
+        period_label: string;
+      }>(`/api/finance/transactions?${params.toString()}`);
+      setItems(res.items);
+      setTotal(res.total);
+      setPeriodLabel(res.period_label);
+      setSelected([]);
+    } finally {
+      setLoading(false);
+    }
   }, [period, typeFilter, accountFilter, categoryFilter, query, page]);
 
   useEffect(() => {
@@ -103,6 +114,25 @@ export default function TransactionsPage() {
     loadTxns().catch((e) => setError(e.message));
   }, [loadTxns]);
 
+  const groupedDays = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; heading: string; netTotal: number; rows: TxnItem[] }
+    >();
+    for (const t of items) {
+      const k = wibDateKey(t.occurred_at);
+      let g = map.get(k);
+      if (!g) {
+        g = { key: k, heading: formatDayHeading(t.occurred_at), netTotal: 0, rows: [] };
+        map.set(k, g);
+      }
+      if (t.type === "income") g.netTotal += t.amount;
+      else if (t.type === "expense") g.netTotal -= t.amount;
+      g.rows.push(t);
+    }
+    return Array.from(map.values());
+  }, [items]);
+
   const toggleSelect = (id: number) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -112,6 +142,14 @@ export default function TransactionsPage() {
     await api("/api/finance/transactions/bulk-delete", {
       method: "POST",
       body: JSON.stringify({ txn_ids: selected }),
+    });
+    await loadTxns();
+  };
+
+  const handleSingleDelete = async (id: number) => {
+    await api("/api/finance/transactions/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ txn_ids: [id] }),
     });
     await loadTxns();
   };
@@ -180,27 +218,53 @@ export default function TransactionsPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-[32px] font-semibold title-tight">Transaksi</h1>
-            <p className="text-[15px] text-[var(--muted)]">
-              {periodLabel} · {total} transaksi
-            </p>
-          </div>
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus size={18} strokeWidth={1.5} />
-            <span>Tambah</span>
-          </Button>
-        </div>
+        <PageHeader
+          title="Transaksi"
+          subtitle={`${periodLabel || "Memuat"} · ${total} transaksi`}
+          action={
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-full bg-[var(--surface)] border border-[var(--border)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("grouped")}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[13px] font-medium cursor-pointer fade-slide ${
+                    viewMode === "grouped"
+                      ? "bg-[var(--bg)] text-[var(--text)]"
+                      : "text-[var(--muted)]"
+                  }`}
+                >
+                  <LayoutList size={14} strokeWidth={1.6} />
+                  <span>Harian</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("table")}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[13px] font-medium cursor-pointer fade-slide ${
+                    viewMode === "table"
+                      ? "bg-[var(--bg)] text-[var(--text)]"
+                      : "text-[var(--muted)]"
+                  }`}
+                >
+                  <TableIcon size={14} strokeWidth={1.6} />
+                  <span>Tabel</span>
+                </button>
+              </div>
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus size={18} strokeWidth={1.6} />
+                <span>Tambah</span>
+              </Button>
+            </div>
+          }
+        />
 
         {error && (
-          <Card className="py-3">
+          <Card className="py-3" interactive={false}>
             <p className="text-[14px] text-[var(--negative)]">{error}</p>
           </Card>
         )}
 
         {/* Filter bar */}
-        <Card className="p-4 sm:p-5">
+        <Card className="p-4 sm:p-5" interactive={false}>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <Select value={period} onChange={(e) => { setPeriod(e.target.value); setPage(1); }}>
               <option value="this_cycle">Siklus gajian ini</option>
@@ -237,7 +301,7 @@ export default function TransactionsPage() {
 
         {/* Bulk action bar */}
         {selected.length > 0 && (
-          <Card className="p-4 flex flex-wrap items-center justify-between gap-3 border-[var(--accent)]/40">
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-3 border-[var(--accent)]/40" interactive={false}>
             <span className="text-[14px] font-medium">{selected.length} dipilih</span>
             <div className="flex flex-wrap items-center gap-2">
               <Select
@@ -261,14 +325,106 @@ export default function TransactionsPage() {
           </Card>
         )}
 
-        {/* Table */}
-        <Card className="p-0 overflow-hidden">
-          {items.length === 0 ? (
+        {loading ? (
+          <TransactionsSkeleton />
+        ) : items.length === 0 ? (
+          <Card interactive={false}>
             <EmptyState
               message="Belum ada transaksi di periode ini."
               action={<Button onClick={() => setCreateOpen(true)}>Catat transaksi</Button>}
             />
-          ) : (
+          </Card>
+        ) : viewMode === "grouped" ? (
+          /* Default: Wallet-style day-grouped history */
+          <div className="space-y-4">
+            {groupedDays.map((group) => (
+              <Card key={group.key} className="p-0 overflow-hidden" interactive={false}>
+                <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--border)]/70 bg-[var(--bg)]/50">
+                  <span className="text-[13px] font-semibold text-[var(--muted)]">{group.heading}</span>
+                  <span
+                    className={`text-[13px] font-semibold tabular-nums ${
+                      group.netTotal > 0
+                        ? "text-[var(--positive)]"
+                        : group.netTotal < 0
+                        ? "text-[var(--negative)]"
+                        : "text-[var(--muted)]"
+                    }`}
+                  >
+                    {formatRupiah(group.netTotal, { signed: true })}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--border)]/50">
+                  {group.rows.map((t) => {
+                    const isInc = t.type === "income";
+                    const isExp = t.type === "expense";
+                    const vis = getCategoryVisual(t.category_name, t.type);
+                    const Icon = vis.icon;
+                    return (
+                      <SwipeRow
+                        key={t.id}
+                        onEdit={() => openEdit(t)}
+                        onDelete={() => handleSingleDelete(t.id)}
+                      >
+                        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 hover:bg-[var(--bg)]/50">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={selected.includes(t.id)}
+                              onChange={() => toggleSelect(t.id)}
+                              className="shrink-0"
+                            />
+                            <span
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                              style={{ backgroundColor: vis.bg, color: vis.color }}
+                            >
+                              <Icon size={17} strokeWidth={1.75} />
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openEdit(t)}
+                              className="text-left min-w-0 cursor-pointer group"
+                            >
+                              <p className="text-[15px] font-medium truncate group-hover:text-[var(--accent)]">
+                                {t.description || t.category_name || t.type}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--muted)]">
+                                <span
+                                  className="inline-flex items-center rounded-full px-2 py-0.2 font-medium"
+                                  style={{ backgroundColor: vis.bg, color: vis.color }}
+                                >
+                                  {t.category_name || (t.type === "transfer" ? "Transfer" : t.type)}
+                                </span>
+                                <span>
+                                  {t.type === "transfer"
+                                    ? `${t.account_name} → ${t.to_account_name}`
+                                    : t.account_name}
+                                </span>
+                              </div>
+                            </button>
+                          </div>
+                          <span
+                            className={`text-[15px] font-semibold tabular-nums whitespace-nowrap ${
+                              isInc
+                                ? "text-[var(--positive)]"
+                                : isExp
+                                ? "text-[var(--negative)]"
+                                : ""
+                            }`}
+                          >
+                            {isInc ? "+" : isExp ? "-" : ""}
+                            {formatRupiah(t.amount)}
+                          </span>
+                        </div>
+                      </SwipeRow>
+                    );
+                  })}
+                </div>
+              </Card>
+            ))}
+          </div>
+        ) : (
+          /* Table View */
+          <Card className="p-0 overflow-hidden" interactive={false}>
             <div className="overflow-x-auto">
               <table className="w-full text-[15px]">
                 <thead>
@@ -292,6 +448,8 @@ export default function TransactionsPage() {
                   {items.map((t) => {
                     const isInc = t.type === "income";
                     const isExp = t.type === "expense";
+                    const vis = getCategoryVisual(t.category_name, t.type);
+                    const Icon = vis.icon;
                     return (
                       <tr
                         key={t.id}
@@ -317,8 +475,14 @@ export default function TransactionsPage() {
                             </p>
                           </button>
                         </td>
-                        <td className="py-3.5 pr-4 text-[14px] text-[var(--muted)]">
-                          {t.category_name || (t.type === "transfer" ? "Transfer" : t.type)}
+                        <td className="py-3.5 pr-4 text-[13px]">
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium"
+                            style={{ backgroundColor: vis.bg, color: vis.color }}
+                          >
+                            <Icon size={13} strokeWidth={1.75} />
+                            <span>{t.category_name || (t.type === "transfer" ? "Transfer" : t.type)}</span>
+                          </span>
                         </td>
                         <td className="py-3.5 pr-4 text-[14px]">
                           {t.type === "transfer"
@@ -339,8 +503,8 @@ export default function TransactionsPage() {
                 </tbody>
               </table>
             </div>
-          )}
-        </Card>
+          </Card>
+        )}
 
         {total > 25 && (
           <div className="flex items-center justify-between text-[14px]">
