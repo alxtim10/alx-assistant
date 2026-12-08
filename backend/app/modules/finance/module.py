@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.contracts import JobSpec, Module
 from app.modules.finance import service as svc
+from app.modules.finance.api import router as finance_router
 from app.modules.finance.commands import COMMANDS, HELP_LINES, on_callback
 from app.modules.finance.jobs import (
     daily_recap_job,
@@ -60,7 +61,7 @@ def build_module() -> Module:
             JobSpec("finance.weekly_reconcile", "0 20 * * 0", weekly_reconcile_job),
             JobSpec("finance.daily_valuation", "0 7 * * *", daily_valuation_job),
         ],
-        api=APIRouter(),  # endpoint dashboard: M4
+        api=finance_router,
         prompt_builder=build_prompt,
         callbacks={PREFIX: on_callback},
         help_lines=list(HELP_LINES),

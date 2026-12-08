@@ -24,10 +24,20 @@ class Settings(BaseSettings):
     # Opsional di M0
     database_url_ro: str | None = None
     session_secret: str | None = None
+    telegram_bot_username: str | None = None
 
     gemini_model: str = "gemini-3.8-flash"
     # minimal (default) | low | medium | high | default (bawaan model). Minimal = tercepat.
     gemini_thinking: str = "minimal"
+    # Harga token USD per 1 juta token (bisa diubah di .env tanpa deploy ulang kode)
+    gemini_pricing_json: str = (
+        '{"gemini-3.8-flash":{"input":0.10,"output":0.40,"thinking":0.40},'
+        '"gemini-2.5-flash":{"input":0.15,"output":0.60,"thinking":0.60},'
+        '"gemini-2.5-flash-lite":{"input":0.075,"output":0.30,"thinking":0.30}}'
+    )
+    usd_idr_rate: int = 16500
+    confirm_threshold_idr: int = 2_000_000
+
     public_base_url: str = "https://assistant.alxtim.my.id"
     bot_name: str = "Xander"
 
