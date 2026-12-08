@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Index,
     Integer,
@@ -64,4 +65,41 @@ class TelegramUpdate(Base):
     __table_args__ = (
         CheckConstraint("status IN ('pending','done','failed')", name="ck_telegram_updates_status"),
         Index("ix_telegram_updates_status_received", "status", "received_at"),
+    )
+
+
+class UserFact(Base):
+    """Fakta jangka panjang tentang pengguna (masuk ke ABOUT THE USER di system prompt)."""
+
+    __tablename__ = "user_facts"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    fact: Mapped[str] = mapped_column(Text)
+    source_message_id: Mapped[int | None] = mapped_column(PK, nullable=True)
+    last_used_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_user_facts_active", "deleted_at", "last_used_at"),)
+
+
+class ConversationSummary(Base):
+    """Ringkasan obrolan harian (dibuat job 03:00 WIB)."""
+
+    __tablename__ = "conversation_summaries"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    date: Mapped[date] = mapped_column(Date, unique=True)
+    summary: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
