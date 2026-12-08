@@ -175,6 +175,10 @@ async def test_overview_matches_balance_and_category_edit_updates_month_and_rule
         assert ov["assets"] == bot_bal.assets
         assert ov["debt"] == bot_bal.debt
         assert len(ov["accounts"]) == len(bot_bal.rows)
+        assert "payday" in ov and ov["payday"]["day"] >= 1
+        assert "net_worth_delta" in ov
+        assert len(ov["net_worth_series"]) == 30
+        assert "installment_summary" in ov
 
         # Ubah kategori transaksi lewat dashboard -> /month di bot berubah, merchant_rules & audit_log(source=dashboard)
         txns = (await client.get("/api/finance/transactions")).json()["items"]

@@ -823,10 +823,16 @@ async def mark_schedule_paid_api(
                 batch_id=uuid.uuid4(),
             )
             await session.commit()
-        return {"id": sched.id, "paid": False}
+        return {"id": sched.id, "paid": False, "plan_paid_off": False, "plan_description": plan.description}
 
     if sched.paid_txn_id is not None:
-        return {"id": sched.id, "paid": True, "paid_txn_id": sched.paid_txn_id}
+        return {
+            "id": sched.id,
+            "paid": True,
+            "paid_txn_id": sched.paid_txn_id,
+            "plan_paid_off": False,
+            "plan_description": plan.description,
+        }
 
     accounts = await svc.load_accounts(session, active_only=False)
     by_id = {a.id: a for a in accounts}
@@ -863,8 +869,15 @@ async def mark_schedule_paid_api(
         if sched.paid_txn_id is None:
             await svc.link_schedule(session, sched.id, txn.id)
         await session.commit()
+        await session.refresh(plan)
     except svc.FinanceError as exc:
         await session.rollback()
         raise _http_err(exc) from None
 
-    return {"id": sched.id, "paid": True, "paid_txn_id": sched.paid_txn_id}
+    return {
+        "id": sched.id,
+        "paid": True,
+        "paid_txn_id": sched.paid_txn_id,
+        "plan_paid_off": plan.status == "paid",
+        "plan_description": plan.description,
+    }
