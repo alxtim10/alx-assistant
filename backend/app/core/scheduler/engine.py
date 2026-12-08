@@ -66,10 +66,12 @@ class Scheduler:
         watchdog_interval: float = 60.0,
         stale_after_seconds: float = 300.0,
         extra_jobs: list[tuple[str, JobSpec]] | None = None,
+        llm: Any = None,
     ) -> None:
         self.session_factory = session_factory
         self.bot = bot
         self.settings = settings
+        self.llm = llm
         self.clock = clock or (lambda: datetime.now(TZ))
         self.tick_interval = tick_interval
         self.watchdog_interval = watchdog_interval
@@ -141,6 +143,7 @@ class Scheduler:
                     chat_id=self.settings.allowed_telegram_id,
                     now=now,
                     settings=self.settings,
+                    llm=self.llm,
                 )
                 try:
                     async with session.begin_nested():
@@ -164,6 +167,7 @@ class Scheduler:
                     chat_id=self.settings.allowed_telegram_id,
                     now=now,
                     settings=self.settings,
+                    llm=self.llm,
                 )
                 try:
                     await hook(ctx)

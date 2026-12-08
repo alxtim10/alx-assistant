@@ -4,16 +4,23 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from fastapi import FastAPI
 from telegram.ext import Application
 
 from app.config import Settings, get_settings
 from app.core import registry
 from app.core.llm.client import GeminiClient
+from app.core.llm.prompt import build_system_prompt_with_budget
 from app.core.scheduler.engine import Scheduler
 from app.core.telegram.handler import UpdateProcessor
 from app.core.telegram.webhook import router as webhook_router
 from app.db import make_engine, make_session_factory
+from app.modules.memory.service import facts_for_prompt, recent_summaries_for_prompt
+
+TZ = ZoneInfo("Asia/Jakarta")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 # httpx mencatat URL request di level INFO, dan URL Telegram memuat token bot
@@ -33,16 +40,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await tg_app.initialize()
 
         session_factory = make_session_factory(engine)
+        llm_client = GeminiClient(
+            settings.gemini_api_key,
+            settings.gemini_model,
+            timeout_seconds=settings.llm_timeout_seconds,
+            thinking=settings.gemini_thinking,
+        )
         app.state.bot = tg_app.bot
         app.state.processor = UpdateProcessor(
             bot=tg_app.bot,
             session_factory=session_factory,
-            llm=GeminiClient(
-                settings.gemini_api_key,
-                settings.gemini_model,
-                timeout_seconds=settings.llm_timeout_seconds,
-                thinking=settings.gemini_thinking,
-            ),
+            llm=llm_client,
             settings=settings,
         )
         app.state.scheduler = Scheduler(
@@ -50,7 +58,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             bot=tg_app.bot,
             settings=settings,
             modules=registry.ACTIVE_MODULES,
+            llm=llm_client,
         )
+        try:
+            async with session_factory() as s:
+                now = datetime.now(TZ)
+                prompts = await registry.collect_dynamic_prompts(s, registry.ACTIVE_MODULES)
+                facts = await facts_for_prompt(s)
+                summaries = await recent_summaries_for_prompt(s, now=now)
+                _, budget = build_system_prompt_with_budget(
+                    settings.bot_name,
+                    registry.ACTIVE_MODULES,
+                    now=now,
+                    user_facts=facts,
+                    summaries=summaries,
+                    prompts=prompts,
+                )
+                app.state.prompt_tokens_est = budget.system_total
+                log.info(
+                    "startup prompt budget: ~%d tokens (core=%d modules=%d facts=%d summaries=%d)",
+                    budget.system_total,
+                    budget.core,
+                    budget.modules,
+                    budget.facts,
+                    budget.summaries,
+                )
+        except Exception:  # noqa: BLE001
+            log.exception("hitung prompt budget startup gagal")
         try:
             await app.state.scheduler.start()
         except Exception:  # noqa: BLE001
@@ -97,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ok",
             "scheduler_last_tick": sched.last_tick_at.isoformat() if sched.last_tick_at else None,
             "scheduler_stale": sched.is_stale(),
+            "prompt_tokens_est": getattr(app.state, "prompt_tokens_est", None),
         }
 
     return app

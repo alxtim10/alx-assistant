@@ -1,6 +1,6 @@
 # Personal Assistant Bot (Telegram + Dashboard)
 
-Sumber kebenaran: [docs/PRD.md](docs/PRD.md). Status: **M2 (Hardening, Scheduler, Reminders & Job Finance)** — idempotency webhook (`telegram_updates`), batas konteks 6 jam + telemetri token/latency, scheduler async + watchdog + `pending_actions` (hapus massal pakai filter), modul Reminders (`/reminders`, snooze), recap malam 22:00, reminder cicilan H-3/Hari-H, rekonsiliasi mingguan, `merchant_rules`, dan `holdings` + valuasi harian Tokocrypto.
+Sumber kebenaran: [docs/PRD.md](docs/PRD.md). Status: **M3 (Notes + Memory)** — modul Notes (`/notes`, full-text search Postgres `'simple'` + GIN, resolusi "ini" termasuk pesan forward, card Edit judul/Hapus, `<note_data>` anti-injection), Memory jangka panjang (`/memory`, `user_facts` maks ~1.500 token di system prompt, guard rahasia), ringkasan obrolan harian 03:00 WIB (7 hari terakhir masuk prompt), dan pemantauan anggaran prompt.
 
 ```
 backend/    FastAPI + webhook Telegram + LLM loop + modul Finance (uv, SQLAlchemy async, Alembic)

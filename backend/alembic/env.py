@@ -14,6 +14,7 @@ from app.core.confirmations import models as _confirmations_models  # noqa: F401
 from app.core.memory import models as _memory_models  # noqa: F401
 from app.core.scheduler import models as _scheduler_models  # noqa: F401
 from app.modules.finance import models as _finance_models  # noqa: F401
+from app.modules.notes import models as _notes_models  # noqa: F401
 from app.modules.reminders import models as _reminders_models  # noqa: F401
 
 config = context.config
