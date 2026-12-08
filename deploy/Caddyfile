@@ -1,6 +1,8 @@
 assistant.alxtim.my.id {
 	encode zstd gzip
 
+	header X-Robots-Tag "noindex, nofollow"
+
 	# Telegram webhook -> backend (secret token diverifikasi oleh backend, 403 kalau salah)
 	handle /tg/webhook {
 		reverse_proxy 127.0.0.1:8000
@@ -11,12 +13,8 @@ assistant.alxtim.my.id {
 		reverse_proxy 127.0.0.1:8000
 	}
 
-	# M4: aktifkan setelah dashboard Next.js ada, lalu hapus blok respond di bawah
-	# handle {
-	# 	reverse_proxy 127.0.0.1:3000
-	# }
-
+	# Dashboard Next.js
 	handle {
-		respond "assistant online" 200
+		reverse_proxy 127.0.0.1:3000
 	}
 }

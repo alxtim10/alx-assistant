@@ -7,11 +7,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from telegram.ext import Application
 
 from app.config import Settings, get_settings
 from app.core import registry
+from app.core.auth.router import router as auth_router
+from app.core.auth.service import require_auth
+from app.core.dashboard_api import router as dashboard_router
 from app.core.llm.client import GeminiClient
 from app.core.llm.prompt import build_system_prompt_with_budget
 from app.core.scheduler.engine import Scheduler
@@ -40,6 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await tg_app.initialize()
 
         session_factory = make_session_factory(engine)
+        app.state.session_factory = session_factory
         llm_client = GeminiClient(
             settings.gemini_api_key,
             settings.gemini_model,
@@ -47,6 +51,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             thinking=settings.gemini_thinking,
         )
         app.state.bot = tg_app.bot
+        app.state.bot_username = settings.telegram_bot_username
+        if not app.state.bot_username:
+            try:
+                me = await tg_app.bot.get_me()
+                app.state.bot_username = me.username
+            except Exception:  # noqa: BLE001
+                log.debug("get_me gagal", exc_info=True)
         app.state.processor = UpdateProcessor(
             bot=tg_app.bot,
             session_factory=session_factory,
@@ -120,6 +131,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Personal Assistant", lifespan=lifespan)
     app.state.settings = settings
     app.include_router(webhook_router)
+    app.include_router(auth_router)
+    app.include_router(dashboard_router, dependencies=[Depends(require_auth)])
+    for mod in registry.ACTIVE_MODULES:
+        app.include_router(mod.api, prefix="/api", dependencies=[Depends(require_auth)])
 
     @app.get("/api/health")
     @app.get("/health")

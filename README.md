@@ -1,11 +1,11 @@
 # Personal Assistant Bot (Telegram + Dashboard)
 
-Sumber kebenaran: [docs/PRD.md](docs/PRD.md). Status: **M3 (Notes + Memory)** — modul Notes (`/notes`, full-text search Postgres `'simple'` + GIN, resolusi "ini" termasuk pesan forward, card Edit judul/Hapus, `<note_data>` anti-injection), Memory jangka panjang (`/memory`, `user_facts` maks ~1.500 token di system prompt, guard rahasia), ringkasan obrolan harian 03:00 WIB (7 hari terakhir masuk prompt), dan pemantauan anggaran prompt.
+Sumber kebenaran: [docs/PRD.md](docs/PRD.md). Status: **M4 (Dashboard v1)** — backend FastAPI + bot Telegram (Finance, Reminders, Notes, Memory, Scheduler, Backup) dan dashboard web Next.js (`assistant.alxtim.my.id`) dengan login Telegram Widget, session `httpOnly`, proteksi CSRF, Overview, Finance (Transaksi, Akun, Kategori, Cicilan), Reminders, Notes, Memory, dan System (Trash, Audit Log, Biaya Gemini, Settings, Health).
 
 ```
-backend/    FastAPI + webhook Telegram + LLM loop + modul Finance (uv, SQLAlchemy async, Alembic)
-dashboard/  (kosong, mulai M4)
-deploy/     Caddyfile, assistant-backend.service, assistant-backup.{service,timer}
+backend/    FastAPI + webhook Telegram + LLM loop + modul (uv, SQLAlchemy async, Alembic)
+dashboard/  Next.js App Router + Tailwind 4 + standalone server (:3000)
+deploy/     Caddyfile, assistant-backend.service, assistant-dashboard.service, assistant-backup.{service,timer}
 ```
 
 ## Setup di VPS

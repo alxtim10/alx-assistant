@@ -1,0 +1,21 @@
+[Unit]
+Description=Personal assistant dashboard (Next.js standalone)
+After=network-online.target assistant-backend.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=assistant
+Group=assistant
+WorkingDirectory=/srv/assistant/dashboard
+Environment=NODE_ENV=production
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=3000
+ExecStart=/usr/bin/node /srv/assistant/dashboard/.next/standalone/server.js
+Restart=on-failure
+RestartSec=5
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
