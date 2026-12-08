@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #ffffff;
+  --surface: #f5f5f7;
+  --surface-hover: #ececf0;
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --border: #d2d2d7;
+  --accent: #0071e3;
+  --accent-hover: #0077ed;
+  --positive: #15803d;
+  --negative: #dc2626;
+  --nav-bg: rgba(255, 255, 255, 0.78);
+}
+
+html.dark {
+  --bg: #000000;
+  --surface: #1c1c1e;
+  --surface-hover: #2c2c2e;
+  --text: #f5f5f7;
+  --muted: #a1a1a6;
+  --border: #2c2c2e;
+  --accent: #0a84ff;
+  --accent-hover: #3b9cff;
+  --positive: #30d158;
+  --negative: #ff453a;
+  --nav-bg: rgba(0, 0, 0, 0.78);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, var(--font-inter), "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.title-tight {
+  letter-spacing: -0.02em;
+}
+
+.fade-slide {
+  transition: opacity 200ms ease-out, transform 200ms ease-out, background-color 180ms ease-out, border-color 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-slide,
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
