@@ -35,6 +35,15 @@ interface OverviewData {
     payoff_label: string | null;
     active_count: number;
   };
+  budgets?: {
+    id: number;
+    category_id: number;
+    category_name: string;
+    limit: number;
+    spent: number;
+    remaining: number;
+    pct: number;
+  }[];
   accounts: { id: number; name: string; type: string; balance: number }[];
   this_cycle: {
     label: string;
@@ -422,6 +431,77 @@ export default function OverviewPage() {
               ))}
             </div>
           </Card>
+
+          {/* 6b. Budget siklus ini (tampil jika ada budget aktif) */}
+          {data.budgets && data.budgets.length > 0 && (
+            <Card
+              className="lg:col-span-4 bento-enter space-y-4"
+              style={{ "--stagger": 5 } as React.CSSProperties}
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-[17px] font-semibold">Budget siklus ini</h2>
+                <TextLink href="/finance/reports">Laporan & Budget</TextLink>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {data.budgets.map((b) => {
+                  const vis = getCategoryVisual(b.category_name, "expense");
+                  const Icon = vis.icon;
+                  const barColor =
+                    b.pct >= 100
+                      ? "var(--negative)"
+                      : b.pct >= 80
+                      ? "var(--warning)"
+                      : vis.color;
+                  return (
+                    <div
+                      key={b.id}
+                      className="rounded-2xl bg-[var(--bg)]/80 p-4 border border-[var(--border)]/60 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                            style={{ backgroundColor: vis.bg, color: vis.color }}
+                          >
+                            <Icon size={14} strokeWidth={1.75} />
+                          </span>
+                          <span className="text-[14px] font-medium truncate">{b.category_name}</span>
+                        </div>
+                        <span className="text-[13px] font-semibold tabular-nums">
+                          {b.pct}%
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full rounded-full bg-[var(--surface)] overflow-hidden">
+                        <div
+                          className="bar-grow-x h-full rounded-full"
+                          style={{
+                            width: `${Math.min(100, Math.max(3, b.pct))}%`,
+                            backgroundColor: barColor,
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[12px] text-[var(--muted)] tabular-nums">
+                        <span>
+                          {formatRupiah(b.spent)} / {formatRupiah(b.limit)}
+                        </span>
+                        <span
+                          className={
+                            b.remaining < 0
+                              ? "text-[var(--negative)] font-medium"
+                              : "text-[var(--muted)]"
+                          }
+                        >
+                          {b.remaining >= 0
+                            ? `Sisa ${formatRupiah(b.remaining)}`
+                            : `Lewat ${formatRupiah(-b.remaining)}`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
 
           {/* 7. Aktivitas terakhir */}
           <Card
