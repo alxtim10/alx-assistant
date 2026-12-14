@@ -156,6 +156,7 @@ class InstallmentSchedule(Base):
     due_date: Mapped[date] = mapped_column(Date)
     amount: Mapped[int] = mapped_column(BigInteger)
     paid_txn_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id"), nullable=True)
+    google_event_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("plan_id", "due_date", name="uq_installment_schedule_due"),
