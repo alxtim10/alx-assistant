@@ -17,8 +17,14 @@ from app.config import Settings
 from app.core import registry
 from app.core.confirmations import service as confirmations_service
 from app.core.llm.client import LLMClient, LLMError, LLMUsage
-from app.core.llm.loop import run_llm_loop
+from app.core.llm.loop import _merge_usage, run_llm_loop
 from app.core.llm.prompt import build_system_prompt_with_budget
+from app.core.llm.router import (
+    detect_bypass,
+    needs_all_modules_retry,
+    route_message,
+    select_modules,
+)
 from app.core.memory.messages import (
     add_message,
     find_by_telegram_id,
@@ -83,11 +89,13 @@ class UpdateProcessor:
         modules: list[registry.Module] | None = None,
         clock: Callable[[], datetime] | None = None,
         advisor_llm: LLMClient | None = None,
+        router_llm: LLMClient | None = None,
     ) -> None:
         self.bot = bot
         self.session_factory = session_factory
         self.llm = llm
         self.advisor_llm = advisor_llm
+        self.router_llm = router_llm
         self.settings = settings
         self.modules = registry.ACTIVE_MODULES if modules is None else modules
         self.clock = clock or (lambda: datetime.now(TZ))
@@ -268,8 +276,10 @@ class UpdateProcessor:
                 return
 
             # Reply ke card/pesan: sertakan teks yang di-reply (berapa pun umurnya) supaya LLM tahu targetnya
+            raw_text = text
             replied = message.reply_to_message
             quoted = getattr(replied, "text", None)
+            orig = None
             if replied is not None:
                 reply_tg_id = getattr(replied, "message_id", None)
                 orig = await find_by_telegram_id(session, reply_tg_id) if reply_tg_id else None
@@ -286,7 +296,13 @@ class UpdateProcessor:
                 session, role="user", content=text, telegram_msg_id=message.message_id,
                 created_at=self.clock(),
             )  # fmt: skip
-            await self._chat(session, chat_id, user_msg.id)
+            await self._chat(
+                session,
+                chat_id,
+                user_msg.id,
+                replied_msg=orig,
+                raw_user_text=raw_text,
+            )
 
     async def _command(self, session: AsyncSession, chat_id: int, text: str) -> None:
         name = parse_command(text)
@@ -364,6 +380,8 @@ class UpdateProcessor:
         is_error: bool = False,
         tool_payload=None,
         usage: LLMUsage | None = None,
+        router_modules: list[str] | None = None,
+        router_confidence: float | None = None,
     ) -> None:
         tg_id = await self._send(chat_id, text)
         await add_message(
@@ -374,12 +392,15 @@ class UpdateProcessor:
             output_tokens=usage.output_tokens if usage else None,
             thinking_tokens=usage.thinking_tokens if usage else None,
             latency_ms=usage.latency_ms if usage else None,
+            router_modules=router_modules,
+            router_confidence=router_confidence,
             created_at=self.clock(),
         )  # fmt: skip
 
     async def _reply_card(
         self, session: AsyncSession, chat_id: int, reply: Reply, *, msg_type: str = "text",
         tool_payload=None, usage: LLMUsage | None = None,
+        router_modules: list[str] | None = None, router_confidence: float | None = None,
     ) -> None:  # fmt: skip
         tg_id = await self._send(chat_id, reply.text, self._markup(reply))
         await add_message(
@@ -390,10 +411,20 @@ class UpdateProcessor:
             output_tokens=usage.output_tokens if usage else None,
             thinking_tokens=usage.thinking_tokens if usage else None,
             latency_ms=usage.latency_ms if usage else None,
+            router_modules=router_modules,
+            router_confidence=router_confidence,
             created_at=self.clock(),
         )  # fmt: skip
 
-    async def _chat(self, session: AsyncSession, chat_id: int, user_msg_id: int | None = None) -> None:
+    async def _chat(
+        self,
+        session: AsyncSession,
+        chat_id: int,
+        user_msg_id: int | None = None,
+        *,
+        replied_msg=None,
+        raw_user_text: str | None = None,
+    ) -> None:
         try:
             await self.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
         except Exception:  # noqa: BLE001
@@ -408,12 +439,32 @@ class UpdateProcessor:
                 now=now,
             )
             llm_history = to_llm_messages(rows)
-            prompts = await collect_dynamic_prompts(session, self.modules)
+            prev_rows = rows[:-1] if (user_msg_id is not None and rows and rows[-1].id == user_msg_id) else rows
+            query_text = (
+                raw_user_text
+                if raw_user_text is not None
+                else (rows[-1].content or "" if rows else "")
+            )
+            decision = detect_bypass(
+                replied_msg,
+                prev_rows,
+                self.modules,
+                now=now,
+            )
+            if decision is None:
+                decision = await route_message(
+                    self.router_llm,
+                    query_text,
+                    confidence_threshold=self.settings.router_confidence_threshold,
+                )
+
+            active_modules = select_modules(self.modules, decision)
+            prompts = await collect_dynamic_prompts(session, active_modules)
             user_facts = await facts_for_prompt(session)
             summaries = await recent_summaries_for_prompt(session, now=now)
             system, budget = build_system_prompt_with_budget(
                 self.settings.bot_name,
-                self.modules,
+                active_modules,
                 now=now,
                 user_facts=user_facts,
                 summaries=summaries,
@@ -421,21 +472,53 @@ class UpdateProcessor:
                 history_messages=llm_history,
             )
             log.debug(
-                "prompt_budget: total=%d (core=%d modules=%d facts=%d summaries=%d history=%d)",
+                "prompt_budget: total=%d (core=%d modules=%d facts=%d summaries=%d history=%d) router=%s conf=%.2f",
                 budget.total,
                 budget.core,
                 budget.modules,
                 budget.facts,
                 budget.summaries,
                 budget.history,
+                decision.modules or ["all"],
+                decision.confidence,
+            )
+            ctx = ToolContext(
+                session, now, chat_id, message_id=user_msg_id, advisor_llm=self.advisor_llm
+            )
+            unloaded_names = (
+                {t.name for m in self.modules for t in m.tools}
+                - {t.name for m in active_modules for t in m.tools}
             )
             result = await run_llm_loop(
-                self.llm, system, llm_history, self.modules,
+                self.llm, system, llm_history, active_modules,
                 max_rounds=self.settings.llm_max_rounds,
-                ctx=ToolContext(
-                    session, now, chat_id, message_id=user_msg_id, advisor_llm=self.advisor_llm
-                ),
+                ctx=ctx,
+                unloaded_tool_names=unloaded_names or None,
             )  # fmt: skip
+            if needs_all_modules_retry(result, active_modules, self.modules):
+                log.info(
+                    "router fallback retry dengan semua modul (sebelumnya: %s)",
+                    decision.modules or ["all"],
+                )
+                all_prompts = await collect_dynamic_prompts(session, self.modules)
+                all_system, _ = build_system_prompt_with_budget(
+                    self.settings.bot_name,
+                    self.modules,
+                    now=now,
+                    user_facts=user_facts,
+                    summaries=summaries,
+                    prompts=all_prompts,
+                    history_messages=llm_history,
+                )
+                retry_result = await run_llm_loop(
+                    self.llm, all_system, llm_history, self.modules,
+                    max_rounds=self.settings.llm_max_rounds,
+                    ctx=ctx,
+                )  # fmt: skip
+                retry_result.usage = _merge_usage(result.usage, retry_result.usage)
+                result = retry_result
+                decision.modules = ["all"]
+                decision.fallback = True
         except LLMError as exc:
             log.error("LLM gagal: %s", exc)
             # Disimpan dengan is_error=True; tidak masuk konteks berikutnya
@@ -444,9 +527,19 @@ class UpdateProcessor:
 
         trace = result.trace or None
         usage = result.usage
+        r_mods: list[str] | None = decision.modules if decision.modules else ["all"]
+        r_conf: float | None = decision.confidence if not decision.fallback else 0.0
         for card in result.cards:
-            await self._reply_card(session, chat_id, card, tool_payload=trace, usage=usage)
+            await self._reply_card(
+                session, chat_id, card, tool_payload=trace, usage=usage,
+                router_modules=r_mods, router_confidence=r_conf,
+            )
             trace = None  # jejak tool & telemetri disimpan sekali, di balasan pertama
             usage = None
+            r_mods = None
+            r_conf = None
         if result.text:
-            await self._reply(session, chat_id, result.text, tool_payload=trace, usage=usage)
+            await self._reply(
+                session, chat_id, result.text, tool_payload=trace, usage=usage,
+                router_modules=r_mods, router_confidence=r_conf,
+            )

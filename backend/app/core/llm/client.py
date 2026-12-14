@@ -3,6 +3,7 @@ sehingga provider bisa diganti dengan mengimplementasikan LLMClient baru."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from abc import ABC, abstractmethod
@@ -70,6 +71,21 @@ class LLMClient(ABC):
     async def generate(
         self, system: str, messages: list[LLMMessage], tools: list[ToolSpec]
     ) -> LLMResponse: ...
+
+    async def generate_json(
+        self, system: str, prompt: str, schema: dict[str, Any]
+    ) -> tuple[dict[str, Any], LLMUsage | None]:
+        """Panggilan ringkas untuk output JSON terstruktur (tanpa tools)."""
+        resp = await self.generate(system, [LLMMessage(role="user", text=prompt)], [])
+        text = resp.text.strip()
+        if text.startswith("```"):
+            lines = text.splitlines()
+            if len(lines) >= 2 and lines[0].startswith("```"):
+                lines = lines[1:]
+                if lines and lines[-1].strip().startswith("```"):
+                    lines = lines[:-1]
+                text = "\n".join(lines).strip()
+        return json.loads(text), resp.usage
 
 
 async def call_with_retry(
@@ -219,3 +235,45 @@ class GeminiClient(LLMClient):
             message=LLMMessage(role="assistant", text=text, tool_calls=calls, raw=content),
             usage=usage,
         )
+
+    async def generate_json(
+        self, system: str, prompt: str, schema: dict[str, Any]
+    ) -> tuple[dict[str, Any], LLMUsage | None]:
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            response_mime_type="application/json",
+            response_json_schema=schema,
+            temperature=0.0,
+            thinking_config=self._thinking_config(),
+        )
+        contents = [types.Content(role="user", parts=[types.Part(text=prompt)])]
+
+        t0 = time.perf_counter()
+        try:
+            resp = await asyncio.wait_for(
+                self._client.aio.models.generate_content(
+                    model=self._model, contents=contents, config=config
+                ),
+                timeout=self._timeout,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise LLMError(str(exc)) from exc
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+
+        meta = getattr(resp, "usage_metadata", None)
+        usage = LLMUsage(
+            model=self._model,
+            input_tokens=getattr(meta, "prompt_token_count", None) if meta is not None else None,
+            output_tokens=getattr(meta, "candidates_token_count", None) if meta is not None else None,
+            thinking_tokens=getattr(meta, "thoughts_token_count", None) if meta is not None else None,
+            latency_ms=latency_ms,
+        )
+        candidates = resp.candidates or []
+        content = candidates[0].content if candidates else None
+        parts = (content.parts if content else None) or []
+        text = "".join(p.text for p in parts if p.text and not getattr(p, "thought", False)).strip()
+        if not text:
+            raise LLMError("empty JSON response from router")
+        return json.loads(text), usage

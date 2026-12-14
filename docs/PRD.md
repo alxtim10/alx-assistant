@@ -32,7 +32,7 @@ Tidak termasuk v1:
 - Shell bebas atau SQL bebas yang dipicu LLM.
 - Akses ke database lain selain database milik bot ini.
 - Voice note dan foto struk (direncanakan setelah v1).
-- Router modul dan pencarian semantik (pgvector) untuk notes (v2).
+- Pencarian semantik (pgvector) untuk notes (v2). Router modul dikerjakan di M8.
 
 ## Keputusan yang sudah dikunci
 
@@ -117,7 +117,7 @@ Argumen tool divalidasi Pydantic sebelum menyentuh database. Kalau validasi gaga
 3. Webhook langsung membalas 200 OK. Pemrosesan berjalan di background task dengan lock per chat, supaya urutan pesan terjaga.
 4. Pesan disimpan ke `messages`.
 5. Diawali `/`: dijalankan oleh command handler tanpa LLM, lalu selesai.
-6. Selain itu: susun prompt (core + prompt semua modul + `user_facts` + maksimal 20 pesan teks dari 6 jam terakhir + pesan yang di-reply, berapa pun umurnya). `tool_payload` di history dikirim dalam bentuk ringkas.
+6. Selain itu: router memilih modul yang relevan (M8), lalu susun prompt (core + prompt modul terpilih + `user_facts` + maksimal 20 pesan teks dari 6 jam terakhir + pesan yang di-reply, berapa pun umurnya). `tool_payload` di history dikirim dalam bentuk ringkas.
 7. Loop maksimal 5 putaran: tool call divalidasi lalu dijalankan (atau dijadikan `pending_action`), hasilnya dikirim balik ke LLM; balasan teks mengakhiri loop.
 8. Card atau balasan dikirim ke Telegram dan disimpan ke `messages` beserta jumlah token dan latency; status update menjadi `done`.
 9. Saat service start, update berstatus `pending` yang umurnya kurang dari 10 menit diproses ulang, supaya pesan tidak hilang kalau service restart di tengah proses.
@@ -463,6 +463,17 @@ Calendar menghubungkan bot ke Google Calendar pemilik lewat OAuth, sehingga jadw
 - **Sinkronisasi cicilan:** jadwal jatuh tempo cicilan dibuat sebagai event (satu arah, idempoten, ID event disimpan agar tidak dobel).
 - Semua waktu memakai zona Asia/Jakarta.
 
+## Router modul (M8)
+
+Setelah M7, bot punya sekitar 40 tools. Kalau semuanya dikirim ke Gemini di setiap pesan, LLM makin sering salah pilih aksi (misalnya "catat" untuk note malah jadi transaksi, atau "jadwal" masuk ke reminder padahal maksudnya calendar), dan setiap pesan jadi lebih lambat dan mahal. Router memilih modul dulu, baru panggilan utama memuat tools modul itu saja.
+
+- **Panggilan router:** LLM kecil (model murah, tanpa thinking, prompt pendek berisi deskripsi tiap modul dan beberapa contoh) mengembalikan `{modules: [maksimal 2], confidence}`. Pilihan modul: finance, reminders, notes, memory, ops, calendar, atau chat (obrolan biasa tanpa tools modul).
+- **Panggilan utama:** hanya memuat prompt dan tools modul terpilih, ditambah tools core (memory dan bantuan).
+- **Tanpa router:** slash command, tekanan tombol, reply ke card (modul diambil dari card), dan jawaban atas pertanyaan bot sebelumnya.
+- **Saat ragu:** kalau confidence rendah, dua modul teratas dimuat. Kalau tool yang dibutuhkan ternyata tidak dimuat, loop boleh memuat ulang dengan semua modul satu kali.
+- **Pencatatan:** keputusan router (`router_modules`, `router_confidence`) disimpan di `messages` dan tampil di log percakapan dashboard, supaya salah pilih mudah dilacak.
+- **Pengujian:** set kasus router (pesan + modul yang benar) dijalankan sebagai test, termasuk perbandingan rata-rata input token sebelum dan sesudah router.
+
 ## Aturan hapus data & keamanan
 
 Semua penghapusan bersifat soft delete (`deleted_at`) dan bisa di-undo. Penghapusan permanen hanya lewat halaman Trash di dashboard atau otomatis setelah 30 hari.
@@ -667,7 +678,9 @@ Urutannya Telegram dulu, dashboard belakangan, Ops paling akhir. Setelah 1–2 m
 
 **M7 · Google Calendar:** koneksi OAuth dari dashboard, baca/buat/ubah event lewat chat, cek slot kosong, agenda pagi yang menggabungkan kalender + tagihan + reminder, dan jatuh tempo cicilan otomatis jadi event. Selesai kalau "jadwal besok apa?" dan "bikin meeting Jumat jam 2" berjalan, dan agenda pagi masuk tiap hari.
 
-Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, pelacakan piutang.
+**M8 · Router modul:** panggilan router yang memilih 1–2 modul sebelum panggilan utama, bypass untuk command/tombol/reply, fallback saat ragu, pencatatan keputusan router, dan set kasus router. Selesai kalau pesan contoh di bagian Router modul diarahkan ke modul yang benar dan rata-rata input token per pesan turun.
+
+Setelah v1: pgvector untuk notes, foto struk dan voice note, pelacakan piutang.
 
 ## Risiko & open questions
 
@@ -676,7 +689,7 @@ Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, pelac
 | LLM salah tafsir nominal atau akun | Card selalu menampilkan hasil tafsir, tombol Undo/Edit, konfirmasi untuk nominal besar |
 | Prompt injection lewat notes atau link | Konten = data; aksi berbahaya butuh tombol; tidak ada shell/SQL bebas dari LLM |
 | Akun Telegram atau VPS kebobol | Whitelist user ID, user Linux non-root, sudo terbatas, kredensial hanya ke DB `assistant` |
-| Tool makin banyak, LLM makin sering salah pilih | Router modul di v2 saat tools melewati sekitar 20–25 |
+| Tool makin banyak, LLM makin sering salah pilih | Router modul di M8 (tools sudah sekitar 40 setelah M7) |
 | Saldo melenceng karena transaksi terlewat | Rekonsiliasi lewat `set_balance` + recap malam |
 | Data hilang | Backup harian ke luar VPS + uji restore di M1 |
 | Scheduler jalan dobel | Uvicorn 1 worker + `FOR UPDATE SKIP LOCKED` |

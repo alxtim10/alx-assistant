@@ -27,10 +27,14 @@ class Settings(BaseSettings):
     telegram_bot_username: str | None = None
 
     gemini_model: str = "gemini-3.8-flash"
+    # Model kecil & cepat tanpa thinking untuk router modul (M8)
+    gemini_model_router: str | None = "gemini-2.5-flash-lite"
     # Model lebih kuat untuk saran keuangan hari gajian (M6.5)
     gemini_model_advisor: str = "gemini-2.5-pro"
     # minimal (default) | low | medium | high | default (bawaan model). Minimal = tercepat.
     gemini_thinking: str = "minimal"
+    router_timeout_seconds: float = 8.0
+    router_confidence_threshold: float = 0.6
     # Harga token USD per 1 juta token (bisa diubah di .env tanpa deploy ulang kode)
     gemini_pricing_json: str = (
         '{"gemini-3.8-flash":{"input":0.10,"output":0.40,"thinking":0.40},'
