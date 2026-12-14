@@ -633,10 +633,10 @@ Urutannya Telegram dulu, dashboard belakangan, Ops paling akhir. Setelah 1–2 m
 | M2 · Reminders + scheduler | Hardening webhook (idempotency update\_id, background task + lock per chat, batas konteks 6 jam, catat token & latency), CRUD reminder, snooze, preview cron, recap malam, reminder jatuh tempo cicilan H-3, merchant\_rules, holdings + valuasi harian Tokocrypto, `pending_actions` | "Ingetin…" berjalan, recap harian masuk, pesan tidak pernah tercatat dobel, nilai Tokocrypto ter-update otomatis |
 | M3 · Notes + memory | Simpan, tambah, cari (full-text), resolusi "ini", ringkasan obrolan harian, `user_facts` + `remember_fact` | "Catet dong" berjalan dan bot memakai fakta yang diingat |
 | M4 · Dashboard v1 | Login, overview, transaksi, akun, kategori, reminders, cicilan, notes, memory, trash, biaya Gemini | Data bisa dirapikan dari browser |
-| M5 · Ops | Allowlist, tombol konfirmasi, `command_runs`, user Linux + sudoers, reminder `run_action` | Cek dan restart service dari chat dengan aman |
-| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, laporan, budget | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
+| M5 · Ops | Allowlist, tombol konfirmasi, `command_runs`, user Linux + sudoers, /sh dan /sql manual, deploy diri sendiri, halaman Ops di dashboard, reminder `run_action` | Cek dan restart service dari chat dengan aman |
+| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, laporan, budget per siklus, rencana gajian, transaksi berulang (lewat CC), laporan akhir siklus, insight otomatis | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
 
-Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, Google Calendar, pelacakan piutang.
+Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, Google Calendar, pelacakan piutang, target tabungan.
 
 ## Risiko & open questions
 
