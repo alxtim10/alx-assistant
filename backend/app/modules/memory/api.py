@@ -149,6 +149,8 @@ async def list_messages_api(
                 "output_tokens": m.output_tokens,
                 "thinking_tokens": m.thinking_tokens,
                 "latency_ms": m.latency_ms,
+                "router_modules": m.router_modules,
+                "router_confidence": m.router_confidence,
                 "created_at": m.created_at.isoformat(),
             }
             for m in rows

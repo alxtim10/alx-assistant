@@ -33,6 +33,8 @@ interface MessageItem {
   output_tokens: number | null;
   thinking_tokens: number | null;
   latency_ms: number | null;
+  router_modules?: string[] | null;
+  router_confidence?: number | null;
   created_at: string;
 }
 
@@ -203,6 +205,14 @@ export default function MemoryPage() {
                       <Badge tone={m.is_error ? "negative" : m.role === "assistant" ? "accent" : "neutral"}>
                         {m.role} ({m.msg_type})
                       </Badge>
+                      {m.router_modules && m.router_modules.length > 0 && (
+                        <Badge tone="neutral">
+                          router: {m.router_modules.join(", ")}
+                          {m.router_confidence !== null && m.router_confidence !== undefined
+                            ? ` · ${Math.round(m.router_confidence * 100)}%`
+                            : ""}
+                        </Badge>
+                      )}
                       <span className="text-[var(--muted)]">{formatDateTime(m.created_at)}</span>
                     </div>
                     {(m.input_tokens !== null || m.latency_ms !== null) && (
