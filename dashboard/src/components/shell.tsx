@@ -14,6 +14,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  PiggyBank,
   Settings,
   Sun,
   X,
@@ -35,6 +36,7 @@ const FINANCE_TABS = [
   { href: "/finance/accounts", label: "Akun" },
   { href: "/finance/categories", label: "Kategori" },
   { href: "/finance/installments", label: "Cicilan" },
+  { href: "/finance/savings", label: "Tabungan" },
   { href: "/finance/reports", label: "Laporan" },
 ];
 
@@ -202,6 +204,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               {[
+                { href: "/finance/savings", label: "Tabungan", icon: PiggyBank },
                 { href: "/finance/reports", label: "Laporan", icon: BarChart3 },
                 { href: "/finance/accounts", label: "Akun", icon: LayoutGrid },
                 { href: "/finance/categories", label: "Kategori", icon: ArrowLeftRight },

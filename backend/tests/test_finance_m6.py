@@ -235,7 +235,8 @@ async def test_m6_budget_alerts_80_100_and_display(seeded_pg):
 
 
 async def test_m6_payday_cycle_plan_and_prompt_job(seeded_pg):
-    payday_dt = datetime(2026, 12, 25, 12, 0, tzinfo=TZ)
+    # Gunakan 25 Nov 2026 (Rabu, hari kerja normal; gajian efektif Des diuji di M6.5)
+    payday_dt = datetime(2026, 11, 25, 12, 0, tzinfo=TZ)
     async with seeded_pg() as s:
         # Belum ada gaji tgl 25 pukul 12:00 -> bot bertanya
         bot = FakeBot()
@@ -267,7 +268,7 @@ async def test_m6_payday_cycle_plan_and_prompt_job(seeded_pg):
         assert sal_res.ok and sal_res.data["cycle_plan_triggered"] is True
         assert "Rencana gajian" in sal_res.card.text
 
-        snap = await s.scalar(select(CyclePlan).where(CyclePlan.cycle_start == date(2026, 12, 25)))
+        snap = await s.scalar(select(CyclePlan).where(CyclePlan.cycle_start == date(2026, 11, 25)))
         assert snap is not None
         assert snap.income_total == 8_000_000
         assert snap.recurring_total == 186_000
@@ -384,8 +385,8 @@ async def test_m6_recurring_rules_dedup_ask_amount_and_cc_payment(seeded_pg):
 
 
 async def test_m6_reports_identical_cycle_end_job_and_insights(seeded_pg):
-    # Tanggal 24 Des 2026 pukul 21:00 (akhir siklus 25 Nov - 24 Des)
-    end_dt = datetime(2026, 12, 24, 21, 0, tzinfo=TZ)
+    # Malam sebelum gajian efektif Des 2026 (25 Des libur -> gajian efektif 24 Des -> laporan tgl 23 Des 21:00)
+    end_dt = datetime(2026, 12, 23, 21, 0, tzinfo=TZ)
 
     async with seeded_pg() as s:
         # Data 3 siklus sebelumnya (Sep, Okt, Nov) masing-masing Food 100k

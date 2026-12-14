@@ -38,6 +38,8 @@ interface SettingsData {
   recap_hour: number;
   confirm_threshold_idr: number;
   gemini_model: string;
+  gemini_model_advisor?: string;
+  holiday_overrides?: { id: number; date: string; note: string }[];
 }
 
 interface HealthData {
@@ -61,6 +63,8 @@ export default function SystemPage() {
   const [accounts, setAccounts] = useState<{ id: number; name: string }[]>([]);
   const [health, setHealth] = useState<HealthData | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [holDate, setHolDate] = useState("");
+  const [holNote, setHolNote] = useState("Cuti bersama");
 
   const loadAll = useCallback(async () => {
     const aParams = new URLSearchParams({ page_size: "50" });
@@ -108,6 +112,23 @@ export default function SystemPage() {
     setSettings(updated);
     setSavedNotice("Pengaturan tersimpan.");
     setTimeout(() => setSavedNotice(null), 2500);
+  };
+
+  const addHoliday = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!holDate) return;
+    await api("/api/finance/holidays", {
+      method: "POST",
+      body: JSON.stringify({ date: holDate, note: holNote || "Cuti bersama" }),
+    });
+    setHolDate("");
+    setHolNote("Cuti bersama");
+    await loadAll();
+  };
+
+  const removeHoliday = async (id: number) => {
+    await api(`/api/finance/holidays/${id}`, { method: "DELETE" });
+    await loadAll();
   };
 
   return (
@@ -302,47 +323,101 @@ export default function SystemPage() {
 
         {/* Settings */}
         {tab === "settings" && settings && (
-          <Card className="max-w-lg">
-            <form onSubmit={saveSettings} className="space-y-4">
-              <Field label="Akun default">
-                <Select
-                  value={settings.default_account_id ?? ""}
-                  onChange={(e) => setSettings({ ...settings, default_account_id: Number(e.target.value) })}
-                >
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Jam recap malam (0–23 WIB)">
-                <Input
-                  type="number"
-                  min={0}
-                  max={23}
-                  value={settings.recap_hour}
-                  onChange={(e) => setSettings({ ...settings, recap_hour: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label="Batas nominal konfirmasi (rupiah)">
-                <Input
-                  type="number"
-                  min={0}
-                  value={settings.confirm_threshold_idr}
-                  onChange={(e) => setSettings({ ...settings, confirm_threshold_idr: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label="Model LLM">
-                <Input
-                  value={settings.gemini_model}
-                  onChange={(e) => setSettings({ ...settings, gemini_model: e.target.value })}
-                />
-              </Field>
-              <div className="flex items-center gap-3 pt-2">
-                <Button type="submit">Simpan Pengaturan</Button>
-                {savedNotice && <span className="text-[14px] text-[var(--positive)]">{savedNotice}</span>}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <form onSubmit={saveSettings} className="space-y-4">
+                <Field label="Akun default">
+                  <Select
+                    value={settings.default_account_id ?? ""}
+                    onChange={(e) => setSettings({ ...settings, default_account_id: Number(e.target.value) })}
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Jam recap malam (0–23 WIB)">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={settings.recap_hour}
+                    onChange={(e) => setSettings({ ...settings, recap_hour: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Batas nominal konfirmasi (rupiah)">
+                  <Input
+                    type="number"
+                    min={0}
+                    value={settings.confirm_threshold_idr}
+                    onChange={(e) => setSettings({ ...settings, confirm_threshold_idr: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Model LLM">
+                  <Input
+                    value={settings.gemini_model}
+                    onChange={(e) => setSettings({ ...settings, gemini_model: e.target.value })}
+                  />
+                </Field>
+                {settings.gemini_model_advisor && (
+                  <p className="text-[12px] text-[var(--muted)]">
+                    Model Advisor (.env): <code>{settings.gemini_model_advisor}</code>
+                  </p>
+                )}
+                <div className="flex items-center gap-3 pt-2">
+                  <Button type="submit">Simpan Pengaturan</Button>
+                  {savedNotice && <span className="text-[14px] text-[var(--positive)]">{savedNotice}</span>}
+                </div>
+              </form>
+            </Card>
+
+            <Card className="space-y-4">
+              <div>
+                <h2 className="text-[17px] font-semibold">Override Libur / Cuti Bersama</h2>
+                <p className="text-[13px] text-[var(--muted)]">
+                  Tambahan tanggal libur selain kalender nasional untuk menggeser hari gajian efektif.
+                </p>
               </div>
-            </form>
-          </Card>
+              <form onSubmit={addHoliday} className="flex flex-wrap gap-2">
+                <Input
+                  type="date"
+                  className="w-40"
+                  value={holDate}
+                  onChange={(e) => setHolDate(e.target.value)}
+                  required
+                />
+                <Input
+                  placeholder="Catatan (mis. Cuti bersama)"
+                  className="flex-1 min-w-[140px]"
+                  value={holNote}
+                  onChange={(e) => setHolNote(e.target.value)}
+                />
+                <Button type="submit" size="sm">Tambah</Button>
+              </form>
+              {!settings.holiday_overrides || settings.holiday_overrides.length === 0 ? (
+                <p className="text-[13px] text-[var(--muted)]">Belum ada override manual.</p>
+              ) : (
+                <div className="divide-y divide-[var(--border)]/50 text-[14px]">
+                  {settings.holiday_overrides.map((h) => (
+                    <div key={h.id} className="py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-medium tabular-nums">{h.date}</span>{" "}
+                        <span className="text-[var(--muted)]">· {h.note}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeHoliday(h.id)}
+                        className="text-[var(--muted)] hover:text-[var(--negative)] cursor-pointer"
+                        aria-label="Hapus override"
+                      >
+                        <Trash2 size={14} strokeWidth={1.6} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
         )}
 
         {/* Health */}

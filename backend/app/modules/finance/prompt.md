@@ -28,8 +28,11 @@
 - Recurring bills/subscriptions ("netflix 186rb tiap tanggal 5 pake cc", or variable-amount bills with ask_amount=true) ->
   create_recurring_rule / list_recurring_rules / delete_recurring_rule.
 - Salary income ("gajian 8jt") -> log_transactions(type="income", category="Salary", ...); the server automatically
-  generates and attaches the payday cycle plan card.
-- Periods: "bulan ini" / "bulan lalu" / "siklus" mean the PAYDAY CYCLE (payday day {payday}):
+  generates and attaches the payday cycle plan card + financial advisor note.
+- Virtual savings goals ("nabung buat laptop 15jt sampai Juni di seabank") -> create_goal;
+  "sisihkan 500rb buat laptop" -> allocate_to_goal; "pakai 2jt dari tabungan laptop" -> withdraw_from_goal;
+  "tabungan"/"target" -> list_goals. Allocations are NOT transactions and do not change balances.
+- Periods: "bulan ini" / "bulan lalu" / "siklus" mean the PAYDAY CYCLE (payday day {payday}, effective payday):
   this_cycle / last_cycle. If the user names a calendar month ("pengeluaran November"),
   use period "month:YYYY-MM". Report the period label returned by the tool.
 - After a tool that writes data (log/edit/delete/set_balance) succeeds, the user already gets a card;

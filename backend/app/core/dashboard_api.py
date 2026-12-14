@@ -18,6 +18,7 @@ from app.core.memory.models import Message, UserFact
 from app.core.scheduler.engine import next_cron_time
 from app.core.scheduler.models import ScheduledJob
 from app.modules.finance import m6 as fin_m6
+from app.modules.finance import savings as fin_sav
 from app.modules.finance import service as fin_svc
 from app.modules.finance.fmt import TZ, d_mon, d_mon_year, mon_year
 from app.modules.finance.models import (
@@ -97,8 +98,8 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
     ).all()
 
     # Siklus gajian & ringkasan cicilan + seri net worth 30 hari
-    payday_day = await fin_svc.get_payday(session)
-    cycle_start, cycle_end = cycle_bounds(cycle_start_for(today, payday_day), payday_day)
+    cal = await fin_svc.get_cycle_calendar(session)
+    cycle_start, cycle_end = cal.cycle_bounds(cal.cycle_start_for(today))
 
     tracked_ids = {r.account_id for r in rep.rows}
     start_30_date = today - timedelta(days=29)
@@ -166,6 +167,8 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
     months_left = len({(d.year, d.month) for d in unpaid_dates})
     active_count = len({s.plan_id for s in unpaid_scheds})
     budgets = await fin_m6.budget_statuses(session, now)
+    earmarks = await fin_sav.account_earmarks(session)
+    goals = await fin_sav.list_goals(session, now)
 
     return {
         "net_worth": rep.net_worth,
@@ -174,7 +177,8 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
         "assets": rep.assets,
         "debt": rep.debt,
         "payday": {
-            "day": payday_day,
+            "day": cal.payday_day,
+            "effective_start": cycle_start.isoformat(),
             "days_remaining": max(0, (cycle_end - today).days),
             "cycle_days": max(1, (cycle_end - cycle_start).days),
             "elapsed_days": max(0, (today - cycle_start).days),
@@ -200,8 +204,33 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
             }
             for b in budgets
         ],
+        "savings_goals": [
+            {
+                "id": g.id,
+                "name": g.name,
+                "account_id": g.account_id,
+                "account_name": g.account_name,
+                "target_amount": g.target_amount,
+                "target_date": g.target_date.isoformat(),
+                "allocated": g.allocated,
+                "remaining": g.remaining,
+                "pct": g.pct,
+                "cycles_remaining": g.cycles_remaining,
+                "suggested_per_cycle": g.suggested_per_cycle,
+                "estimated_label": g.estimated_label,
+                "status": g.status,
+            }
+            for g in goals
+        ],
         "accounts": [
-            {"id": r.account_id, "name": r.name, "type": r.type, "balance": r.balance}
+            {
+                "id": r.account_id,
+                "name": r.name,
+                "type": r.type,
+                "balance": r.balance,
+                "allocated": earmarks.get(r.account_id, 0),
+                "free_balance": r.balance - earmarks.get(r.account_id, 0),
+            }
             for r in rep.rows
         ],
         "this_cycle": {
@@ -467,7 +496,7 @@ async def gemini_cost_api(
     settings = request.app.state.settings
     pricing = _parse_pricing(settings.gemini_pricing_json)
     rate = settings.usd_idr_rate
-    payday = await fin_svc.get_payday(session)
+    cal = await fin_svc.get_cycle_calendar(session)
 
     rows = (
         await session.scalars(
@@ -491,8 +520,8 @@ async def gemini_cost_api(
     for m in rows:
         dt = m.created_at.astimezone(TZ).date()
         day_key = dt.isoformat()
-        c_start = cycle_start_for(dt, payday)
-        _, c_next = cycle_bounds(c_start, payday)
+        c_start = cal.cycle_start_for(dt)
+        _, c_next = cal.cycle_bounds(c_start)
         c_end = c_next - timedelta(days=1)
         cycle_key = c_start.isoformat()
         cycle_label = f"Siklus {d_mon(c_start)} - {d_mon(c_end)}"
@@ -575,7 +604,12 @@ async def get_system_settings_api(
         "recap_hour": int(recap_hour) if recap_hour is not None else 22,
         "confirm_threshold_idr": int(threshold) if threshold is not None else settings.confirm_threshold_idr,
         "gemini_model": model or settings.gemini_model,
+        "gemini_model_advisor": getattr(settings, "gemini_model_advisor", None) or settings.gemini_model,
         "payday_day": await fin_svc.get_payday(session),
+        "holiday_overrides": [
+            {"id": h.id, "date": h.date.isoformat(), "note": h.note}
+            for h in await fin_svc.list_holiday_overrides(session)
+        ],
     }
 
 

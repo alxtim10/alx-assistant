@@ -67,11 +67,13 @@ class Scheduler:
         stale_after_seconds: float = 300.0,
         extra_jobs: list[tuple[str, JobSpec]] | None = None,
         llm: Any = None,
+        advisor_llm: Any = None,
     ) -> None:
         self.session_factory = session_factory
         self.bot = bot
         self.settings = settings
         self.llm = llm
+        self.advisor_llm = advisor_llm
         self.clock = clock or (lambda: datetime.now(TZ))
         self.tick_interval = tick_interval
         self.watchdog_interval = watchdog_interval
@@ -144,6 +146,7 @@ class Scheduler:
                     now=now,
                     settings=self.settings,
                     llm=self.llm,
+                    advisor_llm=self.advisor_llm,
                 )
                 try:
                     async with session.begin_nested():
@@ -168,6 +171,7 @@ class Scheduler:
                     now=now,
                     settings=self.settings,
                     llm=self.llm,
+                    advisor_llm=self.advisor_llm,
                 )
                 try:
                     await hook(ctx)

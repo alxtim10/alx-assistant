@@ -175,6 +175,8 @@ async def run_llm_loop(
             outcomes.append(res)
             if res is not None and res.ok and res.card is not None:
                 cards.append(res.card)
+            if res is not None and res.ok and res.extra_cards:
+                cards.extend(res.extra_cards)
         if all(r is not None and r.ok and r.terminal and r.card is not None for r in outcomes):
             return LoopResult(text="", trace=trace, cards=cards, usage=_final_usage())
         messages.append(LLMMessage(role="tool", tool_results=results))

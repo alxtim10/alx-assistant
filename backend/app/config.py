@@ -27,12 +27,15 @@ class Settings(BaseSettings):
     telegram_bot_username: str | None = None
 
     gemini_model: str = "gemini-3.8-flash"
+    # Model lebih kuat untuk saran keuangan hari gajian (M6.5)
+    gemini_model_advisor: str = "gemini-2.5-pro"
     # minimal (default) | low | medium | high | default (bawaan model). Minimal = tercepat.
     gemini_thinking: str = "minimal"
     # Harga token USD per 1 juta token (bisa diubah di .env tanpa deploy ulang kode)
     gemini_pricing_json: str = (
         '{"gemini-3.8-flash":{"input":0.10,"output":0.40,"thinking":0.40},'
         '"gemini-2.5-flash":{"input":0.15,"output":0.60,"thinking":0.60},'
+        '"gemini-2.5-pro":{"input":1.25,"output":10.00,"thinking":10.00},'
         '"gemini-2.5-flash-lite":{"input":0.075,"output":0.30,"thinking":0.30}}'
     )
     usd_idr_rate: int = 16500

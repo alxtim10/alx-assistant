@@ -63,11 +63,25 @@ interface ReportData {
     installments_due: number;
     recurring_total: number;
     budget_total: number;
+    savings_total?: number;
     free_amount: number;
     spent_so_far: number;
     installments_paid_so_far: number;
     has_snapshot: boolean;
   };
+}
+
+interface AdvisorNoteItem {
+  id: number;
+  cycle_start: string;
+  content: string;
+  proposal: {
+    goal_allocations?: { goal_id: number; goal_name: string; amount: number }[];
+    budget_adjustments?: { category: string; amount: number }[];
+  };
+  model: string | null;
+  tokens: number | null;
+  created_at: string | null;
 }
 
 interface AccountItem {
@@ -102,6 +116,8 @@ export default function ReportsPage() {
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [recurring, setRecurring] = useState<RecurringItem[]>([]);
+  const [advisorNotes, setAdvisorNotes] = useState<AdvisorNoteItem[]>([]);
+  const [advisorNotice, setAdvisorNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Modal Budget
@@ -119,15 +135,17 @@ export default function ReportsPage() {
   const [recCatId, setRecCatId] = useState("");
 
   const loadMeta = useCallback(async () => {
-    const [accRes, catRes, recRes] = await Promise.all([
+    const [accRes, catRes, recRes, advRes] = await Promise.all([
       api<{ items: AccountItem[] }>("/api/finance/accounts"),
       api<{ items: CategoryItem[] }>("/api/finance/categories"),
       api<{ items: RecurringItem[] }>("/api/finance/recurring"),
+      api<{ items: AdvisorNoteItem[] }>("/api/finance/advisor"),
     ]);
     const activeAcc = accRes.items.filter((a) => a.is_active);
     setAccounts(activeAcc);
     setCategories(catRes.items);
     setRecurring(recRes.items);
+    setAdvisorNotes(advRes.items);
     if (activeAcc.length && !recAccId) setRecAccId(String(activeAcc[0].id));
   }, [recAccId]);
 
@@ -199,6 +217,20 @@ export default function ReportsPage() {
   const removeRecurring = async (id: number) => {
     await api(`/api/finance/recurring/${id}`, { method: "DELETE" });
     await Promise.all([loadMeta(), loadReport()]);
+  };
+
+  const applyAdvisor = async (noteId: number) => {
+    setError(null);
+    setAdvisorNotice(null);
+    try {
+      const res = await api<{ message: string }>(`/api/finance/advisor/apply/${noteId}`, {
+        method: "POST",
+      });
+      setAdvisorNotice(res.message);
+      await Promise.all([loadMeta(), loadReport()]);
+    } catch (err: any) {
+      setError(err.message);
+    }
   };
 
   const totalCatExpense =
@@ -574,6 +606,60 @@ export default function ReportsPage() {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </Card>
+
+            {/* Riwayat Saran Keuangan Hari Gajian (M6.5) */}
+            <Card
+              className="lg:col-span-4 bento-enter space-y-4"
+              style={{ "--stagger": 5 } as React.CSSProperties}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles size={16} strokeWidth={1.7} className="text-[var(--accent)]" />
+                  <h2 className="text-[17px] font-semibold">Saran keuangan hari gajian</h2>
+                </div>
+                {advisorNotice && (
+                  <span className="text-[13px] text-[var(--positive)]">{advisorNotice}</span>
+                )}
+              </div>
+              {advisorNotes.length === 0 ? (
+                <EmptyState message="Belum ada catatan saran hari gajian. Otomatis dibuat saat hari gajian efektif." />
+              ) : (
+                <div className="space-y-4">
+                  {advisorNotes.map((n) => {
+                    const hasProposal = Boolean(
+                      (n.proposal?.goal_allocations && n.proposal.goal_allocations.length > 0) ||
+                        (n.proposal?.budget_adjustments && n.proposal.budget_adjustments.length > 0)
+                    );
+                    return (
+                      <div
+                        key={n.id}
+                        className="rounded-2xl bg-[var(--bg)]/80 p-4 border border-[var(--border)]/60 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Badge tone="accent">Siklus {n.cycle_start}</Badge>
+                            {n.model && (
+                              <span className="text-[12px] text-[var(--muted)]">
+                                {n.model}
+                                {n.tokens ? ` · ${n.tokens} token` : ""}
+                              </span>
+                            )}
+                          </div>
+                          {hasProposal && (
+                            <Button size="sm" onClick={() => applyAdvisor(n.id)}>
+                              Terapkan alokasi
+                            </Button>
+                          )}
+                        </div>
+                        <pre className="whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-[var(--text)]">
+                          {n.content}
+                        </pre>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </Card>

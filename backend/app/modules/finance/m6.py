@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.models import record
+from app.modules.finance import savings as sav_svc
 from app.modules.finance import service as svc
 from app.modules.finance.fmt import TZ, d_mon, d_mon_year, mon_year, rupiah
 from app.modules.finance.models import (
@@ -25,7 +26,7 @@ from app.modules.finance.models import (
     RecurringRule,
     Transaction,
 )
-from app.modules.finance.periods import _day_in_month, _shift_month, cycle_bounds, cycle_start_for
+from app.modules.finance.periods import PaydayCalendar, _day_in_month, _shift_month
 
 DEFAULT_ACCOUNT_DUE_DAYS: dict[str, int] = {
     "spaylater": 11,
@@ -457,8 +458,8 @@ async def delete_budget(
     return svc.category_path(cat_map, c) if c else str(budget.category_id)
 
 
-def _cycle_datetimes(cycle_start: date, payday_day: int) -> tuple[datetime, datetime, date]:
-    s, nxt = cycle_bounds(cycle_start, payday_day)
+def _cycle_datetimes(cycle_start: date, cal: PaydayCalendar) -> tuple[datetime, datetime, date]:
+    s, nxt = cal.cycle_bounds(cycle_start)
     return (
         datetime(s.year, s.month, s.day, tzinfo=TZ),
         datetime(nxt.year, nxt.month, nxt.day, tzinfo=TZ),
@@ -474,10 +475,10 @@ async def budget_statuses(
     account_id: int | None = None,
 ) -> list[BudgetStatus]:
     """Hitung status semua budget aktif pada siklus gajian (termasuk sub-kategori & CC)."""
-    payday = await svc.get_payday(session)
+    cal = await svc.get_cycle_calendar(session)
     today = now.astimezone(TZ).date()
-    c_start = cycle_start_override or cycle_start_for(today, payday)
-    start_dt, end_dt, _ = _cycle_datetimes(c_start, payday)
+    c_start = cycle_start_override or cal.cycle_start_for(today)
+    start_dt, end_dt, _ = _cycle_datetimes(c_start, cal)
 
     budgets = list(
         (await session.scalars(select(Budget).where(Budget.active.is_(True)).order_by(Budget.id))).all()
@@ -535,9 +536,9 @@ async def check_budget_alerts(
     if not exp_cat_ids:
         return []
 
-    payday = await svc.get_payday(session)
+    cal = await svc.get_cycle_calendar(session)
     today = now.astimezone(TZ).date()
-    c_start = cycle_start_for(today, payday)
+    c_start = cal.cycle_start_for(today)
 
     cats = await svc.load_categories(session)
     cat_map = {c.id: c for c in cats}
@@ -589,6 +590,7 @@ class CyclePlanView:
     installments_due: int
     recurring_total: int
     budget_total: int
+    savings_total: int
     free_amount: int
     spent_so_far: int
     installments_paid_so_far: int
@@ -604,11 +606,8 @@ async def is_salary_txn(session: AsyncSession, txn: Transaction) -> bool:
     return cat.name.lower() in ("salary", "gaji")
 
 
-async def has_salary_in_cycle(session: AsyncSession, now: datetime) -> bool:
-    payday = await svc.get_payday(session)
-    c_start = cycle_start_for(now.astimezone(TZ).date(), payday)
-    start_dt, end_dt, _ = _cycle_datetimes(c_start, payday)
-    salary_cats = list(
+async def _salary_category_ids(session: AsyncSession) -> list[int]:
+    return list(
         (
             await session.scalars(
                 select(Category.id).where(
@@ -618,8 +617,21 @@ async def has_salary_in_cycle(session: AsyncSession, now: datetime) -> bool:
             )
         ).all()
     )
+
+
+async def has_salary_in_cycle(
+    session: AsyncSession, now: datetime, *, cycle_start_override: date | None = None
+) -> bool:
+    cal = await svc.get_cycle_calendar(session)
+    today = now.astimezone(TZ).date()
+    c_start = cycle_start_override or cal.cycle_start_for(today)
+    start_dt, end_dt, _ = _cycle_datetimes(c_start, cal)
+    salary_cats = await _salary_category_ids(session)
     if not salary_cats:
         return False
+    # Rentang 3 hari sebelum hari gajian efektif (c_start) sampai akhir siklus sebelum 3 hari sebelum berikutnya
+    win_start = start_dt - timedelta(days=3)
+    win_end = end_dt - timedelta(days=3)
     cnt = await session.scalar(
         select(func.count())
         .select_from(Transaction)
@@ -627,8 +639,8 @@ async def has_salary_in_cycle(session: AsyncSession, now: datetime) -> bool:
             Transaction.deleted_at.is_(None),
             Transaction.type == "income",
             Transaction.category_id.in_(salary_cats),
-            Transaction.occurred_at >= start_dt,
-            Transaction.occurred_at < end_dt,
+            Transaction.occurred_at >= win_start,
+            Transaction.occurred_at < win_end,
         )
     )
     return int(cnt or 0) > 0
@@ -637,22 +649,42 @@ async def has_salary_in_cycle(session: AsyncSession, now: datetime) -> bool:
 async def _compute_plan_numbers(
     session: AsyncSession,
     c_start: date,
-    payday: int,
-) -> tuple[int, int, int, int, int, int, int, date]:
-    start_dt, end_dt, c_end = _cycle_datetimes(c_start, payday)
+    cal: PaydayCalendar,
+    now: datetime,
+) -> tuple[int, int, int, int, int, int, int, int, date]:
+    start_dt, end_dt, c_end = _cycle_datetimes(c_start, cal)
+    salary_cats = await _salary_category_ids(session)
 
-    # Total income siklus ini
-    income_total = int(
-        await session.scalar(
-            select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-                Transaction.deleted_at.is_(None),
-                Transaction.type == "income",
-                Transaction.occurred_at >= start_dt,
-                Transaction.occurred_at < end_dt,
+    # Salary dalam rentang [c_start - 3 hari, c_end - 3 hari) masuk ke siklus c_start
+    sal_start = start_dt - timedelta(days=3)
+    sal_end = end_dt - timedelta(days=3)
+    sal_total = 0
+    if salary_cats:
+        sal_total = int(
+            await session.scalar(
+                select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+                    Transaction.deleted_at.is_(None),
+                    Transaction.type == "income",
+                    Transaction.category_id.in_(salary_cats),
+                    Transaction.occurred_at >= sal_start,
+                    Transaction.occurred_at < sal_end,
+                )
             )
+            or 0
         )
-        or 0
+
+    other_stmt = select(func.coalesce(func.sum(Transaction.amount), 0)).where(
+        Transaction.deleted_at.is_(None),
+        Transaction.type == "income",
+        Transaction.occurred_at >= start_dt,
+        Transaction.occurred_at < end_dt,
     )
+    if salary_cats:
+        other_stmt = other_stmt.where(
+            Transaction.category_id.is_(None) | Transaction.category_id.not_in(salary_cats)
+        )
+    other_income = int(await session.scalar(other_stmt) or 0)
+    income_total = sal_total + other_income
 
     # Cicilan jatuh tempo pada siklus ini (baik sudah dibayar maupun belum)
     sched_rows = (
@@ -688,6 +720,12 @@ async def _compute_plan_numbers(
         or 0
     )
 
+    # Total saran alokasi tabungan per siklus (M6.5)
+    ref_dt = datetime(c_start.year, c_start.month, c_start.day, tzinfo=TZ)
+    savings_total = await sav_svc.total_suggested_for_cycle(
+        session, max(now, ref_dt) if c_start > now.astimezone(TZ).date() else now
+    )
+
     spent_so_far = int(
         await session.scalar(
             select(func.coalesce(func.sum(Transaction.amount), 0)).where(
@@ -700,12 +738,13 @@ async def _compute_plan_numbers(
         or 0
     )
 
-    free_amount = income_total - installments_due - recurring_total - budget_total
+    free_amount = income_total - installments_due - recurring_total - budget_total - savings_total
     return (
         income_total,
         installments_due,
         recurring_total,
         budget_total,
+        savings_total,
         free_amount,
         spent_so_far,
         installments_paid_so_far,
@@ -713,20 +752,23 @@ async def _compute_plan_numbers(
     )
 
 
-async def build_or_update_cycle_plan(session: AsyncSession, now: datetime) -> CyclePlanView:
-    """Buat atau perbarui snapshot rencana gajian untuk siklus berjalan."""
-    payday = await svc.get_payday(session)
-    c_start = cycle_start_for(now.astimezone(TZ).date(), payday)
+async def build_or_update_cycle_plan(
+    session: AsyncSession, now: datetime, *, cycle_start_override: date | None = None
+) -> CyclePlanView:
+    """Buat atau perbarui snapshot rencana gajian untuk siklus berjalan/target."""
+    cal = await svc.get_cycle_calendar(session)
+    c_start = cycle_start_override or cal.cycle_start_for(now.astimezone(TZ).date())
     (
         income_total,
         installments_due,
         recurring_total,
         budget_total,
+        savings_total,
         free_amount,
         spent_so_far,
         installments_paid,
         c_end,
-    ) = await _compute_plan_numbers(session, c_start, payday)
+    ) = await _compute_plan_numbers(session, c_start, cal, now)
 
     plan = await session.scalar(select(CyclePlan).where(CyclePlan.cycle_start == c_start))
     if plan is None:
@@ -736,6 +778,7 @@ async def build_or_update_cycle_plan(session: AsyncSession, now: datetime) -> Cy
             installments_due=installments_due,
             recurring_total=recurring_total,
             budget_total=budget_total,
+            savings_total=savings_total,
             free_amount=free_amount,
         )
         session.add(plan)
@@ -744,6 +787,7 @@ async def build_or_update_cycle_plan(session: AsyncSession, now: datetime) -> Cy
         plan.installments_due = installments_due
         plan.recurring_total = recurring_total
         plan.budget_total = budget_total
+        plan.savings_total = savings_total
         plan.free_amount = free_amount
     await session.flush()
 
@@ -756,6 +800,7 @@ async def build_or_update_cycle_plan(session: AsyncSession, now: datetime) -> Cy
         installments_due=installments_due,
         recurring_total=recurring_total,
         budget_total=budget_total,
+        savings_total=savings_total,
         free_amount=free_amount,
         spent_so_far=spent_so_far,
         installments_paid_so_far=installments_paid,
@@ -763,20 +808,23 @@ async def build_or_update_cycle_plan(session: AsyncSession, now: datetime) -> Cy
     )
 
 
-async def get_cycle_plan_status(session: AsyncSession, now: datetime) -> CyclePlanView:
+async def get_cycle_plan_status(
+    session: AsyncSession, now: datetime, *, cycle_start_override: date | None = None
+) -> CyclePlanView:
     """Ambil rencana siklus berjalan (snapshot jika ada, plus realisasi sejauh ini)."""
-    payday = await svc.get_payday(session)
-    c_start = cycle_start_for(now.astimezone(TZ).date(), payday)
+    cal = await svc.get_cycle_calendar(session)
+    c_start = cycle_start_override or cal.cycle_start_for(now.astimezone(TZ).date())
     (
         income_total,
         installments_due,
         recurring_total,
         budget_total,
+        savings_total,
         free_amount,
         spent_so_far,
         installments_paid,
         c_end,
-    ) = await _compute_plan_numbers(session, c_start, payday)
+    ) = await _compute_plan_numbers(session, c_start, cal, now)
     snap = await session.scalar(select(CyclePlan).where(CyclePlan.cycle_start == c_start))
     last_day = c_end - timedelta(days=1)
     if snap is not None:
@@ -788,6 +836,7 @@ async def get_cycle_plan_status(session: AsyncSession, now: datetime) -> CyclePl
             installments_due=snap.installments_due,
             recurring_total=snap.recurring_total,
             budget_total=snap.budget_total,
+            savings_total=snap.savings_total,
             free_amount=snap.free_amount,
             spent_so_far=spent_so_far,
             installments_paid_so_far=installments_paid,
@@ -801,6 +850,7 @@ async def get_cycle_plan_status(session: AsyncSession, now: datetime) -> CyclePl
         installments_due=installments_due,
         recurring_total=recurring_total,
         budget_total=budget_total,
+        savings_total=savings_total,
         free_amount=free_amount,
         spent_so_far=spent_so_far,
         installments_paid_so_far=installments_paid,
@@ -1043,9 +1093,8 @@ class CategoryInsight:
     direction: str  # "up" | "down"
 
 
-def _shifted_cycle_start(base_cycle_start: date, payday: int, offset: int) -> date:
-    y, m = _shift_month(base_cycle_start.year, base_cycle_start.month, offset)
-    return _day_in_month(y, m, payday)
+def _shifted_cycle_start(base_cycle_start: date, cal: PaydayCalendar, offset: int) -> date:
+    return cal.shift_cycle(base_cycle_start, offset)
 
 
 async def _expense_by_parent_category(
@@ -1090,19 +1139,19 @@ async def compute_insights(
     account_id: int | None = None,
 ) -> list[CategoryInsight]:
     """Kategori naik/turun > 30% dibanding rata-rata 3 siklus sebelumnya (hanya jika data >= 3 siklus)."""
-    payday = await svc.get_payday(session)
-    base_start = cycle_start_for(now.astimezone(TZ).date(), payday)
-    cur_start = _shifted_cycle_start(base_start, payday, cycle_offset)
+    cal = await svc.get_cycle_calendar(session)
+    base_start = cal.cycle_start_for(now.astimezone(TZ).date())
+    cur_start = _shifted_cycle_start(base_start, cal, cycle_offset)
     cats = await svc.load_categories(session)
 
-    cur_s, cur_e, _ = _cycle_datetimes(cur_start, payday)
+    cur_s, cur_e, _ = _cycle_datetimes(cur_start, cal)
     _, cur_by_cat, _ = await _expense_by_parent_category(session, cur_s, cur_e, cats, account_id)
 
     prev_maps: list[dict[str, int]] = []
     cycles_with_data = 0
     for back in (1, 2, 3):
-        p_start = _shifted_cycle_start(cur_start, payday, -back)
-        ps, pe, _ = _cycle_datetimes(p_start, payday)
+        p_start = _shifted_cycle_start(cur_start, cal, -back)
+        ps, pe, _ = _cycle_datetimes(p_start, cal)
         tot, by_cat, _ = await _expense_by_parent_category(session, ps, pe, cats, account_id)
         if tot > 0:
             cycles_with_data += 1
@@ -1144,15 +1193,15 @@ async def build_cycle_report(
     account_id: int | None = None,
 ) -> dict[str, Any]:
     """Satu fungsi perhitungan laporan untuk /laporan, laporan akhir siklus, dan halaman Laporan."""
-    payday = await svc.get_payday(session)
-    base_start = cycle_start_for(now.astimezone(TZ).date(), payday)
-    c_start = _shifted_cycle_start(base_start, payday, cycle_offset)
-    start_dt, end_dt, c_end = _cycle_datetimes(c_start, payday)
+    cal = await svc.get_cycle_calendar(session)
+    base_start = cal.cycle_start_for(now.astimezone(TZ).date())
+    c_start = _shifted_cycle_start(base_start, cal, cycle_offset)
+    start_dt, end_dt, c_end = _cycle_datetimes(c_start, cal)
     last_day = c_end - timedelta(days=1)
     period_label = f"Siklus {d_mon(c_start)} - {d_mon(last_day)}"
 
-    prev_start = _shifted_cycle_start(c_start, payday, -1)
-    prev_s, prev_e, _ = _cycle_datetimes(prev_start, payday)
+    prev_start = _shifted_cycle_start(c_start, cal, -1)
+    prev_s, prev_e, _ = _cycle_datetimes(prev_start, cal)
 
     cats = await svc.load_categories(session)
     accs = {a.id: a for a in await svc.load_accounts(session, active_only=False)}
@@ -1216,8 +1265,8 @@ async def build_cycle_report(
     # Tren 6 siklus terakhir per kategori (terlama -> terbaru)
     trend_6: list[dict[str, Any]] = []
     for k in range(-5, 1):
-        ts_start = _shifted_cycle_start(c_start, payday, k)
-        ts_dt, te_dt, te_date = _cycle_datetimes(ts_start, payday)
+        ts_start = _shifted_cycle_start(c_start, cal, k)
+        ts_dt, te_dt, te_date = _cycle_datetimes(ts_start, cal)
         t_tot, t_cats, _ = await _expense_by_parent_category(session, ts_dt, te_dt, cats, account_id)
         trend_6.append(
             {
@@ -1240,7 +1289,7 @@ async def build_cycle_report(
     insights = await compute_insights(
         session, now, cycle_offset=cycle_offset, account_id=account_id
     )
-    plan_view = await get_cycle_plan_status(session, now)
+    plan_view = await get_cycle_plan_status(session, now, cycle_start_override=c_start)
 
     return {
         "cycle_offset": cycle_offset,
@@ -1286,6 +1335,7 @@ async def build_cycle_report(
             "installments_due": plan_view.installments_due,
             "recurring_total": plan_view.recurring_total,
             "budget_total": plan_view.budget_total,
+            "savings_total": plan_view.savings_total,
             "free_amount": plan_view.free_amount,
             "spent_so_far": plan_view.spent_so_far,
             "installments_paid_so_far": plan_view.installments_paid_so_far,
