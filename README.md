@@ -79,6 +79,28 @@ Prasyarat: Postgres (database `assistant`, role `assistant_app` sudah ada dan **
 
 Backend memasang webhook sendiri saat start (`setWebhook` + secret token).
 
+## Setup Google Calendar (M7)
+
+1. **Google Cloud Console:**
+   - Buka [Google Cloud Console](https://console.cloud.google.com/), pilih/buat project.
+   - Masuk ke **APIs & Services › Library** → aktifkan **Google Calendar API**.
+   - Masuk ke **Google Auth platform › Branding / Audience** (OAuth consent screen):
+     - User Type: **External**.
+     - Scopes: tambahkan `https://www.googleapis.com/auth/calendar.events`.
+     - **Publishing status:** selama masih *Testing*, refresh token otomatis kedaluwarsa setelah 7 hari (wajib tambahkan email akun Google kamu di **Test users**). Untuk pemakaian pribadi jangka panjang tanpa kadaluwarsa 7 hari, klik **Publish App** (ubah ke *In production*; tidak perlu proses verifikasi Google selama hanya dipakai akun sendiri dengan peringatan "Unverified app" sekali saat login).
+   - Masuk ke **Clients › Create OAuth client ID**:
+     - Application type: **Web application**.
+     - Authorized redirect URI: `https://assistant.alxtim.my.id/api/calendar/oauth/callback`.
+     - Salin **Client ID** dan **Client secret**.
+
+2. **Variabel `.env` baru:**
+   ```env
+   GOOGLE_CLIENT_ID=...
+   GOOGLE_CLIENT_SECRET=...
+   CALENDAR_TOKEN_KEY=...   # generate: python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+   Setelah migrasi (`alembic upgrade head`) dan restart backend, buka Dashboard → **System › Settings** → klik **Hubungkan Google Calendar**.
+
 ## Restore Backup
 
 File backup disimpan di dua tempat:
