@@ -24,6 +24,7 @@ from app.core.confirmations import models as _confirmations_models  # noqa: F401
 from app.core.memory import models as _memory_models  # noqa: F401
 from app.core.scheduler import models as _scheduler_models  # noqa: F401
 from app.db import Base, make_session_factory
+from app.modules.calendar import models as _calendar_models  # noqa: F401
 from app.modules.finance import models as _finance_models  # noqa: F401
 from app.modules.notes import models as _notes_models  # noqa: F401
 from app.modules.reminders import models as _reminders_models  # noqa: F401
@@ -165,7 +166,8 @@ async def pg_session_factory(pg_url):
     async with sf() as s:
         await s.execute(
             text(
-                "TRUNCATE advisor_notes, goal_allocations, savings_goals, holiday_overrides, "
+                "TRUNCATE calendar_oauth_states, calendar_connections, "
+                "advisor_notes, goal_allocations, savings_goals, holiday_overrides, "
                 "recurring_rules, cycle_plans, budgets, notes, user_facts, conversation_summaries, "
                 "holdings, merchant_rules, reminder_runs, reminders, pending_actions, "
                 "scheduled_jobs, telegram_updates, messages, audit_log, installment_schedule, "

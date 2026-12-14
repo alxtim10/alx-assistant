@@ -258,6 +258,27 @@ async def undo_installment(
     desc = plan.description
     src_txn_id = plan.source_txn_id
 
+    synced_ids = list(
+        (
+            await session.scalars(
+                select(InstallmentSchedule.google_event_id).where(
+                    InstallmentSchedule.plan_id == plan.id,
+                    InstallmentSchedule.google_event_id.is_not(None),
+                )
+            )
+        ).all()
+    )
+    if synced_ids:
+        try:
+            from app.config import get_settings
+            from app.modules.calendar import service as cal_svc
+
+            await cal_svc.delete_synced_event_ids(
+                session, get_settings(), [str(x) for x in synced_ids], now=now
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     await record(
         session,
         module=svc.MODULE,

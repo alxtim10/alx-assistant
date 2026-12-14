@@ -20,6 +20,7 @@ from app.core.contracts import (  # noqa: F401  (re-export)
     ToolContext,
     ToolResult,
 )
+from app.modules.calendar.module import build_module as _build_calendar
 from app.modules.finance.module import build_module as _build_finance
 from app.modules.memory.module import build_module as _build_memory
 from app.modules.notes.module import build_module as _build_notes
@@ -30,6 +31,7 @@ ACTIVE_MODULES: list[Module] = [
     _build_reminders(),
     _build_notes(),
     _build_memory(),
+    _build_calendar(),
 ]
 
 
