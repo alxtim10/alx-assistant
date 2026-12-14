@@ -44,7 +44,29 @@ interface OverviewData {
     remaining: number;
     pct: number;
   }[];
-  accounts: { id: number; name: string; type: string; balance: number }[];
+  savings_goals?: {
+    id: number;
+    name: string;
+    account_id: number;
+    account_name: string;
+    target_amount: number;
+    target_date: string;
+    allocated: number;
+    remaining: number;
+    pct: number;
+    cycles_remaining: number;
+    suggested_per_cycle: number;
+    estimated_label: string;
+    status: string;
+  }[];
+  accounts: {
+    id: number;
+    name: string;
+    type: string;
+    balance: number;
+    allocated?: number;
+    free_balance?: number;
+  }[];
   this_cycle: {
     label: string;
     total: number;
@@ -419,7 +441,15 @@ export default function OverviewPage() {
                   key={a.id}
                   className="flex items-center justify-between py-1.5 border-b border-[var(--border)]/50"
                 >
-                  <span className="text-[14px] truncate pr-2">{a.name}</span>
+                  <div className="min-w-0 pr-2">
+                    <span className="text-[14px] truncate block">{a.name}</span>
+                    {a.allocated && a.allocated > 0 ? (
+                      <span className="text-[11px] text-[var(--muted)] tabular-nums">
+                        Bebas {formatRupiah(a.free_balance ?? a.balance - a.allocated)} · sisih{" "}
+                        {formatRupiah(a.allocated)}
+                      </span>
+                    ) : null}
+                  </div>
                   <span
                     className={`text-[14px] font-semibold tabular-nums whitespace-nowrap ${
                       a.balance < 0 ? "text-[var(--negative)]" : ""
@@ -499,6 +529,57 @@ export default function OverviewPage() {
                     </div>
                   );
                 })}
+              </div>
+            </Card>
+          )}
+
+          {/* 6c. Target tabungan (tampil jika ada target aktif/tercapai) */}
+          {data.savings_goals && data.savings_goals.length > 0 && (
+            <Card
+              className="lg:col-span-4 bento-enter space-y-4"
+              style={{ "--stagger": 5 } as React.CSSProperties}
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-[17px] font-semibold">Target tabungan</h2>
+                <TextLink href="/finance/savings">Kelola tabungan</TextLink>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {data.savings_goals.map((g) => (
+                  <div
+                    key={g.id}
+                    className="rounded-2xl bg-[var(--bg)]/80 p-4 border border-[var(--border)]/60 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[14px] font-medium truncate block">{g.name}</span>
+                        <span className="text-[12px] text-[var(--muted)]">{g.account_name}</span>
+                      </div>
+                      <Badge tone={g.status === "achieved" ? "positive" : "accent"}>
+                        {g.status === "achieved" ? "Tercapai" : `${g.pct}%`}
+                      </Badge>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full bg-[var(--surface)] overflow-hidden">
+                      <div
+                        className="bar-grow-x h-full rounded-full"
+                        style={{
+                          width: `${Math.min(100, Math.max(3, g.pct))}%`,
+                          backgroundColor:
+                            g.status === "achieved" ? "var(--positive)" : "var(--accent)",
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[12px] text-[var(--muted)] tabular-nums">
+                      <span>
+                        {formatRupiah(g.allocated)} / {formatRupiah(g.target_amount)}
+                      </span>
+                      <span>
+                        {g.suggested_per_cycle > 0
+                          ? `Saran ${formatRupiah(g.suggested_per_cycle)}/siklus`
+                          : g.estimated_label}
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             </Card>
           )}
