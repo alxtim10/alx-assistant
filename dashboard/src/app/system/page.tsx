@@ -51,6 +51,15 @@ interface HealthData {
   latest_backup: { filename: string; size_bytes: number; modified_at: string } | null;
 }
 
+interface CalendarStatusData {
+  configured: boolean;
+  connected: boolean;
+  status: string;
+  sync_installments: boolean;
+  last_error: string | null;
+  redirect_uri: string;
+}
+
 export default function SystemPage() {
   const [tab, setTab] = useState<"trash" | "audit" | "cost" | "settings" | "health">("cost");
   const [trash, setTrash] = useState<TrashItem[]>([]);
@@ -62,9 +71,19 @@ export default function SystemPage() {
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [accounts, setAccounts] = useState<{ id: number; name: string }[]>([]);
   const [health, setHealth] = useState<HealthData | null>(null);
+  const [calStatus, setCalStatus] = useState<CalendarStatusData | null>(null);
+  const [calNotice, setCalNotice] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [holDate, setHolDate] = useState("");
   const [holNote, setHolNote] = useState("Cuti bersama");
+
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("tab") === "settings") setTab("settings");
+    if (sp.get("calendar") === "connected") {
+      setCalNotice("Google Calendar berhasil terhubung.");
+    }
+  }, []);
 
   const loadAll = useCallback(async () => {
     const aParams = new URLSearchParams({ page_size: "50" });
@@ -72,13 +91,14 @@ export default function SystemPage() {
     if (auditAction) aParams.set("action", auditAction);
     if (auditSource) aParams.set("source", auditSource);
 
-    const [tRes, aRes, cRes, sRes, accRes, hRes] = await Promise.all([
+    const [tRes, aRes, cRes, sRes, accRes, hRes, calRes] = await Promise.all([
       api<{ items: TrashItem[] }>("/api/system/trash"),
       api<{ items: AuditItem[] }>(`/api/system/audit-log?${aParams.toString()}`),
       api<GeminiCostData>("/api/system/gemini-cost"),
       api<SettingsData>("/api/system/settings"),
       api<{ items: { id: number; name: string; is_active: boolean }[] }>("/api/finance/accounts"),
       api<HealthData>("/api/system/health"),
+      api<CalendarStatusData>("/api/calendar/status"),
     ]);
     setTrash(tRes.items);
     setAudit(aRes.items);
@@ -86,6 +106,7 @@ export default function SystemPage() {
     setSettings(sRes);
     setAccounts(accRes.items.filter((a) => a.is_active));
     setHealth(hRes);
+    setCalStatus(calRes);
   }, [auditMod, auditAction, auditSource]);
 
   useEffect(() => {
@@ -129,6 +150,41 @@ export default function SystemPage() {
   const removeHoliday = async (id: number) => {
     await api(`/api/finance/holidays/${id}`, { method: "DELETE" });
     await loadAll();
+  };
+
+  const connectCalendar = async () => {
+    setCalNotice(null);
+    try {
+      const res = await api<{ auth_url: string }>("/api/calendar/oauth/start", { method: "POST" });
+      window.location.href = res.auth_url;
+    } catch (err: any) {
+      setCalNotice(err.message || "Gagal memulai OAuth Google Calendar.");
+    }
+  };
+
+  const disconnectCalendar = async () => {
+    await api("/api/calendar/disconnect", { method: "POST" });
+    setCalNotice("Koneksi Google Calendar diputus.");
+    await loadAll();
+  };
+
+  const toggleSyncInstallments = async (next: boolean) => {
+    await api("/api/calendar/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ sync_installments: next }),
+    });
+    await loadAll();
+  };
+
+  const syncCalendarNow = async () => {
+    try {
+      const res = await api<{ created: number; deleted: number }>("/api/calendar/sync", {
+        method: "POST",
+      });
+      setCalNotice(`Sinkronisasi selesai (${res.created} dibuat, ${res.deleted} dihapus).`);
+    } catch (err: any) {
+      setCalNotice(err.message);
+    }
   };
 
   return (
@@ -414,6 +470,77 @@ export default function SystemPage() {
                       </button>
                     </div>
                   ))}
+                </div>
+              )}
+            </Card>
+
+            {/* Google Calendar (M7) */}
+            <Card className="lg:col-span-2 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[17px] font-semibold">Google Calendar</h2>
+                  <p className="text-[13px] text-[var(--muted)]">
+                    Hubungkan akun Google untuk membaca jadwal, slot kosong, dan sinkronisasi jatuh tempo cicilan.
+                  </p>
+                </div>
+                {calStatus && (
+                  <Badge
+                    tone={
+                      calStatus.connected
+                        ? "positive"
+                        : calStatus.status === "revoked"
+                        ? "negative"
+                        : "neutral"
+                    }
+                  >
+                    {calStatus.connected
+                      ? "Terhubung"
+                      : calStatus.status === "revoked"
+                      ? "Perlu hubungkan ulang"
+                      : "Belum terhubung"}
+                  </Badge>
+                )}
+              </div>
+
+              {calNotice && (
+                <p className="text-[13px] text-[var(--accent)]">{calNotice}</p>
+              )}
+              {calStatus?.last_error && !calStatus.connected && (
+                <p className="text-[13px] text-[var(--negative)]">{calStatus.last_error}</p>
+              )}
+
+              {calStatus && !calStatus.configured ? (
+                <p className="text-[13px] text-[var(--muted)]">
+                  Isi <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, dan{" "}
+                  <code>CALENDAR_TOKEN_KEY</code> di <code>.env</code> server terlebih dahulu.
+                </p>
+              ) : calStatus?.connected ? (
+                <div className="space-y-4">
+                  <label className="flex items-center gap-2.5 text-[14px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={calStatus.sync_installments}
+                      onChange={(e) => toggleSyncInstallments(e.target.checked)}
+                    />
+                    <span>Sinkronkan jadwal cicilan belum lunas ke Google Calendar (all-day)</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" onClick={syncCalendarNow}>
+                      Sinkron Cicilan Sekarang
+                    </Button>
+                    <Button size="sm" variant="danger" onClick={disconnectCalendar}>
+                      Putuskan
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Button onClick={connectCalendar}>Hubungkan Google Calendar</Button>
+                  {calStatus?.redirect_uri && (
+                    <p className="text-[12px] text-[var(--muted)]">
+                      Redirect URI: <code>{calStatus.redirect_uri}</code>
+                    </p>
+                  )}
                 </div>
               )}
             </Card>

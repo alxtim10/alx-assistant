@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     backup_dir: str = "/srv/assistant-backups"
     backup_retention_days: int = 14
 
+    # Google Calendar OAuth (M7). Jangan pernah di-log.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    calendar_token_key: str | None = None
+
     # Perilaku LLM / konteks
     context_messages: int = 20
     context_hours: int = 6
@@ -59,6 +64,10 @@ class Settings(BaseSettings):
     @property
     def webhook_url(self) -> str:
         return f"{self.public_base_url.rstrip('/')}/tg/webhook"
+
+    @property
+    def google_redirect_uri(self) -> str:
+        return f"{self.public_base_url.rstrip('/')}/api/calendar/oauth/callback"
 
 
 @lru_cache
