@@ -73,6 +73,8 @@ async def add_message(
     output_tokens: int | None = None,
     thinking_tokens: int | None = None,
     latency_ms: int | None = None,
+    router_modules: list[str] | None = None,
+    router_confidence: float | None = None,
     created_at: datetime | None = None,
 ) -> Message:
     ts = created_at or datetime.now(timezone.utc)
@@ -93,6 +95,8 @@ async def add_message(
         output_tokens=output_tokens,
         thinking_tokens=thinking_tokens,
         latency_ms=latency_ms,
+        router_modules=router_modules,
+        router_confidence=router_confidence,
         created_at=ts,
     )
     session.add(msg)
