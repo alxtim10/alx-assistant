@@ -42,6 +42,7 @@ class ToolResult:
     data: Any = None
     message: str = ""
     card: Reply | None = None  # dikirim ke pengguna apa adanya
+    extra_cards: list[Reply] = field(default_factory=list)
     # True: tool tulis yang sudah menghasilkan card final; kalau semua tool dalam satu
     # putaran terminal dan sukses, loop berhenti tanpa memanggil LLM lagi.
     terminal: bool = False
@@ -56,6 +57,7 @@ class JobContext:
     now: datetime
     settings: Any
     llm: Any = None
+    advisor_llm: Any = None
 
 
 @dataclass
@@ -65,6 +67,7 @@ class ToolContext:
     chat_id: int | None = None
     source: str = "telegram"
     message_id: int | None = None  # messages.id dari pesan pengguna yang memicu tool
+    advisor_llm: Any = None
 
 
 @dataclass

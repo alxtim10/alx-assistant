@@ -50,6 +50,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             timeout_seconds=settings.llm_timeout_seconds,
             thinking=settings.gemini_thinking,
         )
+        advisor_model = getattr(settings, "gemini_model_advisor", None) or settings.gemini_model
+        advisor_llm_client = (
+            llm_client
+            if advisor_model == settings.gemini_model
+            else GeminiClient(
+                settings.gemini_api_key,
+                advisor_model,
+                timeout_seconds=max(45.0, settings.llm_timeout_seconds),
+                thinking="default",
+            )
+        )
         app.state.bot = tg_app.bot
         app.state.bot_username = settings.telegram_bot_username
         if not app.state.bot_username:
@@ -63,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session_factory=session_factory,
             llm=llm_client,
             settings=settings,
+            advisor_llm=advisor_llm_client,
         )
         app.state.scheduler = Scheduler(
             session_factory=session_factory,
@@ -70,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings=settings,
             modules=registry.ACTIVE_MODULES,
             llm=llm_client,
+            advisor_llm=advisor_llm_client,
         )
         try:
             async with session_factory() as s:

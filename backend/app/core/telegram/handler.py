@@ -82,10 +82,12 @@ class UpdateProcessor:
         settings: Settings,
         modules: list[registry.Module] | None = None,
         clock: Callable[[], datetime] | None = None,
+        advisor_llm: LLMClient | None = None,
     ) -> None:
         self.bot = bot
         self.session_factory = session_factory
         self.llm = llm
+        self.advisor_llm = advisor_llm
         self.settings = settings
         self.modules = registry.ACTIVE_MODULES if modules is None else modules
         self.clock = clock or (lambda: datetime.now(TZ))
@@ -430,7 +432,9 @@ class UpdateProcessor:
             result = await run_llm_loop(
                 self.llm, system, llm_history, self.modules,
                 max_rounds=self.settings.llm_max_rounds,
-                ctx=ToolContext(session, now, chat_id, message_id=user_msg_id),
+                ctx=ToolContext(
+                    session, now, chat_id, message_id=user_msg_id, advisor_llm=self.advisor_llm
+                ),
             )  # fmt: skip
         except LLMError as exc:
             log.error("LLM gagal: %s", exc)
