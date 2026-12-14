@@ -61,6 +61,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 thinking="default",
             )
         )
+        router_model = (getattr(settings, "gemini_model_router", None) or "").strip()
+        router_llm_client = (
+            GeminiClient(
+                settings.gemini_api_key,
+                router_model,
+                timeout_seconds=getattr(settings, "router_timeout_seconds", 8.0),
+                thinking="minimal",
+            )
+            if router_model and router_model.lower() not in ("off", "none", "false", "disabled")
+            else None
+        )
         app.state.bot = tg_app.bot
         app.state.bot_username = settings.telegram_bot_username
         if not app.state.bot_username:
@@ -75,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             llm=llm_client,
             settings=settings,
             advisor_llm=advisor_llm_client,
+            router_llm=router_llm_client,
         )
         app.state.scheduler = Scheduler(
             session_factory=session_factory,

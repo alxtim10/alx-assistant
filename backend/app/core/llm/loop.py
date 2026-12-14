@@ -131,6 +131,7 @@ async def run_llm_loop(
     modules: list[Module],
     max_rounds: int = 5,
     ctx: ToolContext | None = None,
+    unloaded_tool_names: set[str] | None = None,
 ) -> LoopResult:
     """Loop maksimal `max_rounds` putaran; balasan teks tanpa tool call mengakhiri loop.
     Kalau semua tool dalam satu putaran 'terminal' dan sukses, loop berhenti (hemat satu
@@ -178,6 +179,8 @@ async def run_llm_loop(
             if res is not None and res.ok and res.extra_cards:
                 cards.extend(res.extra_cards)
         if all(r is not None and r.ok and r.terminal and r.card is not None for r in outcomes):
+            return LoopResult(text="", trace=trace, cards=cards, usage=_final_usage())
+        if unloaded_tool_names and any(call.name in unloaded_tool_names for call in resp.tool_calls):
             return LoopResult(text="", trace=trace, cards=cards, usage=_final_usage())
         messages.append(LLMMessage(role="tool", tool_results=results))
 
