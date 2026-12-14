@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowLeftRight,
+  BarChart3,
   Bell,
   Brain,
   CalendarClock,
@@ -34,6 +35,7 @@ const FINANCE_TABS = [
   { href: "/finance/accounts", label: "Akun" },
   { href: "/finance/categories", label: "Kategori" },
   { href: "/finance/installments", label: "Cicilan" },
+  { href: "/finance/reports", label: "Laporan" },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -200,6 +202,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               {[
+                { href: "/finance/reports", label: "Laporan", icon: BarChart3 },
                 { href: "/finance/accounts", label: "Akun", icon: LayoutGrid },
                 { href: "/finance/categories", label: "Kategori", icon: ArrowLeftRight },
                 { href: "/reminders", label: "Reminders", icon: Bell },

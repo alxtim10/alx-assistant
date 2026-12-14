@@ -17,6 +17,7 @@ from app.core.auth.service import get_db
 from app.core.memory.models import Message, UserFact
 from app.core.scheduler.engine import next_cron_time
 from app.core.scheduler.models import ScheduledJob
+from app.modules.finance import m6 as fin_m6
 from app.modules.finance import service as fin_svc
 from app.modules.finance.fmt import TZ, d_mon, d_mon_year, mon_year
 from app.modules.finance.models import (
@@ -164,6 +165,7 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
     max_due = max(unpaid_dates, default=None)
     months_left = len({(d.year, d.month) for d in unpaid_dates})
     active_count = len({s.plan_id for s in unpaid_scheds})
+    budgets = await fin_m6.budget_statuses(session, now)
 
     return {
         "net_worth": rep.net_worth,
@@ -186,6 +188,18 @@ async def overview_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any
             "payoff_label": mon_year(max_due) if max_due else None,
             "active_count": active_count,
         },
+        "budgets": [
+            {
+                "id": b.id,
+                "category_id": b.category_id,
+                "category_name": b.category_name,
+                "limit": b.limit,
+                "spent": b.spent,
+                "remaining": b.remaining,
+                "pct": b.pct,
+            }
+            for b in budgets
+        ],
         "accounts": [
             {"id": r.account_id, "name": r.name, "type": r.type, "balance": r.balance}
             for r in rep.rows

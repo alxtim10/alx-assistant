@@ -362,11 +362,14 @@ async def match_installment(session: AsyncSession, txn: Transaction) -> Installm
     ).all()  # fmt: skip
     cands: list[InstallmentSchedule] = []
     for p in plans:
+        accepted = [txn.amount]
+        if p.monthly_fee and p.monthly_fee > 0:
+            accepted.append(txn.amount + p.monthly_fee)
         row = await session.scalar(
             select(InstallmentSchedule).where(
                 InstallmentSchedule.plan_id == p.id,
                 InstallmentSchedule.paid_txn_id.is_(None),
-                InstallmentSchedule.amount == txn.amount,
+                InstallmentSchedule.amount.in_(accepted),
             ).order_by(InstallmentSchedule.due_date).limit(1)
         )  # fmt: skip
         if row:

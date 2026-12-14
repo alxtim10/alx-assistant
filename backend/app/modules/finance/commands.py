@@ -11,6 +11,7 @@ from app.core.contracts import (
     CommandContext,
     Reply,
 )
+from app.modules.finance import m6
 from app.modules.finance import render
 from app.modules.finance import service as svc
 from app.modules.finance.fmt import rupiah
@@ -43,7 +44,20 @@ async def cmd_month(ctx: CommandContext) -> Reply:
     if inc.count:
         text += f"\n\nPemasukan: {rupiah(inc.total)} ({inc.count} transaksi)"
         text += f"\nSelisih: {rupiah(inc.total - exp.total)}"
+    budgets = await m6.budget_statuses(ctx.session, ctx.now)
+    if budgets:
+        text += "\n\n" + render.budgets_text(budgets, heading="🎯 Sisa budget siklus ini")
     return Reply(text)
+
+
+async def cmd_rencana(ctx: CommandContext) -> Reply:
+    view = await m6.get_cycle_plan_status(ctx.session, ctx.now)
+    return Reply(render.cycle_plan_text(view))
+
+
+async def cmd_laporan(ctx: CommandContext) -> Reply:
+    rep = await m6.build_cycle_report(ctx.session, ctx.now, cycle_offset=0)
+    return Reply(render.report_text(rep, title="📊 Laporan siklus ini", include_budgets=False))
 
 
 async def cmd_balance(ctx: CommandContext) -> Reply:
@@ -67,14 +81,18 @@ COMMANDS = {
     "month": cmd_month,
     "balance": cmd_balance,
     "cicilan": cmd_cicilan,
+    "rencana": cmd_rencana,
+    "laporan": cmd_laporan,
     "undo": cmd_undo,
 }
 
 HELP_LINES = [
     "/today – transaksi hari ini",
-    "/month – ringkasan siklus gajian berjalan",
+    "/month – ringkasan siklus gajian berjalan + budget",
     "/balance – saldo, utang, net worth",
     "/cicilan – cicilan aktif + proyeksi",
+    "/rencana – rencana gajian siklus berjalan + realisasi",
+    "/laporan – laporan siklus ini vs siklus lalu",
     "/undo – batalkan aksi terakhir",
 ]
 
@@ -207,8 +225,29 @@ async def _on_reconcile_update(ctx: CallbackContext) -> CallbackResult:
     )
 
 
+async def _on_undo_installment(ctx: CallbackContext) -> CallbackResult:
+    plan_id = int(ctx.parts[1])
+    desc = await m6.undo_installment(ctx.session, plan_id, now=ctx.now, source="telegram")
+    await ctx.session.commit()
+    return CallbackResult(
+        answer="Cicilan dibatalkan",
+        edit=Reply(f"↩️ Cicilan dibatalkan & dihapus: {desc}"),
+    )
+
+
+async def _on_recurring_skip(ctx: CallbackContext) -> CallbackResult:
+    rule_id = int(ctx.parts[1])
+    base = ctx.message_text or f"Tagihan berulang #{rule_id}"
+    return CallbackResult(
+        answer="Dilewati bulan ini",
+        edit=Reply(f"⏭ Dilewati bulan ini.\n{base.splitlines()[0]}"),
+    )
+
+
 CALLBACK_ROUTES = {
     "u": _on_undo,
+    "ui": _on_undo_installment,
+    "rskip": _on_recurring_skip,
     "e": _on_edit,
     "c": _on_category,
     "cc": _on_category_children,

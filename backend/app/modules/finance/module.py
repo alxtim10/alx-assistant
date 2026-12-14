@@ -10,9 +10,12 @@ from app.modules.finance import service as svc
 from app.modules.finance.api import router as finance_router
 from app.modules.finance.commands import COMMANDS, HELP_LINES, on_callback
 from app.modules.finance.jobs import (
+    cycle_end_report_job,
     daily_recap_job,
     daily_valuation_job,
     installment_reminders_job,
+    payday_check_job,
+    recurring_daily_job,
     weekly_reconcile_job,
 )
 from app.modules.finance.render import PREFIX
@@ -60,6 +63,9 @@ def build_module() -> Module:
             JobSpec("finance.installment_reminders", "0 9 * * *", installment_reminders_job),
             JobSpec("finance.weekly_reconcile", "0 20 * * 0", weekly_reconcile_job),
             JobSpec("finance.daily_valuation", "0 7 * * *", daily_valuation_job),
+            JobSpec("finance.recurring_daily", "0 8 * * *", recurring_daily_job),
+            JobSpec("finance.payday_check", "0 12 * * *", payday_check_job),
+            JobSpec("finance.cycle_end_report", "0 21 * * *", cycle_end_report_job),
         ],
         api=finance_router,
         prompt_builder=build_prompt,

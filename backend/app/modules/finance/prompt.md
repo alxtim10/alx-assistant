@@ -22,6 +22,13 @@
   call delete_transactions(filter={...}); the server shows a preview with confirmation buttons.
 - "saldo X sekarang 150k" -> set_balance (the server computes the difference).
 - "btc di toko sekarang 0.0045" -> set_holding(account="Tokocrypto", asset="BTC", quantity="0.0045").
+- Buying on installment ("beli sepatu 900k pake spaylater 3x, bunga 15rb/bulan") -> create_installment
+  (records the expense + plan + schedule together; if the account has no due-day rule, ask the user for the first due date).
+- Budgets ("budget jajan 500rb per siklus") -> set_budget / list_budgets / delete_budget.
+- Recurring bills/subscriptions ("netflix 186rb tiap tanggal 5 pake cc", or variable-amount bills with ask_amount=true) ->
+  create_recurring_rule / list_recurring_rules / delete_recurring_rule.
+- Salary income ("gajian 8jt") -> log_transactions(type="income", category="Salary", ...); the server automatically
+  generates and attaches the payday cycle plan card.
 - Periods: "bulan ini" / "bulan lalu" / "siklus" mean the PAYDAY CYCLE (payday day {payday}):
   this_cycle / last_cycle. If the user names a calendar month ("pengeluaran November"),
   use period "month:YYYY-MM". Report the period label returned by the tool.

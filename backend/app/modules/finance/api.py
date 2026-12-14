@@ -13,16 +13,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.models import record
 from app.core.auth.service import get_db
+from app.modules.finance import m6
 from app.modules.finance import service as svc
 from app.modules.finance.fmt import TZ, d_mon_year, mon_year
 from app.modules.finance.models import (
     ACCOUNT_TYPES,
     Account,
+    Budget,
     Category,
     Holding,
     InstallmentPlan,
     InstallmentSchedule,
     MerchantRule,
+    RecurringRule,
     Transaction,
 )
 from app.modules.finance.periods import resolve_period
@@ -836,38 +839,16 @@ async def mark_schedule_paid_api(
 
     accounts = await svc.load_accounts(session, active_only=False)
     by_id = {a.id: a for a in accounts}
-    dest = by_id[plan.account_id]
-    from_acc = (
-        by_id.get(body.from_account_id)
-        if body.from_account_id
-        else (
-            by_id.get(plan.pay_from_account_id)
-            if plan.pay_from_account_id
-            else next((a for a in accounts if a.is_default), None)
-        )
-    )
-    if from_acc is None:
-        raise HTTPException(status_code=400, detail="Pilih akun pembayar terlebih dahulu")
+    from_acc = by_id.get(body.from_account_id) if body.from_account_id else None
 
     try:
-        batch = await svc.create_transactions(
+        transfer_txn, fee_txn, plan = await m6.pay_installment_schedule(
             session,
-            [
-                svc.TxnInput(
-                    type="transfer",
-                    amount=max(1, sched.amount),
-                    account=from_acc.name,
-                    to_account=dest.name,
-                    description=f"Bayar {plan.description}",
-                    occurred_at=now,
-                )
-            ],
+            sched.id,
+            from_account=from_acc.name if from_acc else None,
             now=now,
             source="dashboard",
         )
-        txn = batch.txns[0]
-        if sched.paid_txn_id is None:
-            await svc.link_schedule(session, sched.id, txn.id)
         await session.commit()
         await session.refresh(plan)
     except svc.FinanceError as exc:
@@ -877,7 +858,192 @@ async def mark_schedule_paid_api(
     return {
         "id": sched.id,
         "paid": True,
-        "paid_txn_id": sched.paid_txn_id,
+        "paid_txn_id": transfer_txn.id,
+        "fee_txn_id": fee_txn.id if fee_txn else None,
         "plan_paid_off": plan.status == "paid",
         "plan_description": plan.description,
     }
+
+
+# --------------------------------------------------------------------------- M6: Budgets
+
+
+class BudgetBody(BaseModel):
+    category_id: int | None = None
+    category: str | None = None
+    amount: int = Field(gt=0)
+
+
+@router.get("/budgets")
+async def list_budgets_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    statuses = await m6.budget_statuses(session, _now())
+    return {
+        "items": [
+            {
+                "id": s.id,
+                "category_id": s.category_id,
+                "category_name": s.category_name,
+                "limit": s.limit,
+                "spent": s.spent,
+                "remaining": s.remaining,
+                "pct": s.pct,
+            }
+            for s in statuses
+        ]
+    }
+
+
+@router.post("/budgets")
+async def set_budget_api(body: BudgetBody, session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    cat_name = body.category
+    if not cat_name and body.category_id is not None:
+        cat = await session.get(Category, body.category_id)
+        if cat is None:
+            raise HTTPException(status_code=404, detail="Kategori tidak ditemukan")
+        cat_name = cat.name
+    if not cat_name:
+        raise HTTPException(status_code=400, detail="Kategori wajib diisi")
+    try:
+        b, name = await m6.set_budget(session, category=cat_name, amount=body.amount, source="dashboard")
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {"id": b.id, "category_id": b.category_id, "category_name": name, "amount": b.amount}
+
+
+@router.delete("/budgets/{budget_id}")
+async def delete_budget_api(budget_id: int, session: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    try:
+        await m6.delete_budget(session, category_or_id=budget_id, source="dashboard")
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- M6: Recurring Rules
+
+
+class RecurringBody(BaseModel):
+    description: str = Field(min_length=1, max_length=160)
+    merchant: str | None = None
+    amount: int | None = Field(None, gt=0)
+    account_id: int
+    category_id: int
+    day_of_month: int = Field(ge=1, le=31)
+    ask_amount: bool = False
+
+
+class RecurringPatchBody(BaseModel):
+    description: str | None = Field(None, min_length=1, max_length=160)
+    amount: int | None = Field(None, gt=0)
+    day_of_month: int | None = Field(None, ge=1, le=31)
+    ask_amount: bool | None = None
+    active: bool | None = None
+
+
+@router.get("/recurring")
+async def list_recurring_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    return {"items": await m6.list_recurring_rules(session, active_only=True)}
+
+
+@router.post("/recurring")
+async def create_recurring_api(
+    body: RecurringBody, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    acc = await session.get(Account, body.account_id)
+    cat = await session.get(Category, body.category_id)
+    if acc is None or cat is None:
+        raise HTTPException(status_code=400, detail="Akun atau kategori tidak ditemukan")
+    try:
+        rule, acc_name, cat_name = await m6.create_recurring_rule(
+            session,
+            description=body.description,
+            merchant=body.merchant,
+            amount=body.amount,
+            account=acc.name,
+            category=cat.name,
+            day_of_month=body.day_of_month,
+            ask_amount=body.ask_amount,
+            source="dashboard",
+        )
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {
+        "id": rule.id,
+        "description": rule.description,
+        "account_name": acc_name,
+        "category_name": cat_name,
+        "day_of_month": rule.day_of_month,
+        "amount": rule.amount,
+        "ask_amount": rule.ask_amount,
+    }
+
+
+@router.patch("/recurring/{rule_id}")
+async def update_recurring_api(
+    rule_id: int, body: RecurringPatchBody, session: AsyncSession = Depends(get_db)
+) -> dict[str, bool]:
+    rule = await session.get(RecurringRule, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Aturan berulang tidak ditemukan")
+    before = {
+        "description": rule.description,
+        "amount": rule.amount,
+        "day_of_month": rule.day_of_month,
+        "ask_amount": rule.ask_amount,
+        "active": rule.active,
+    }
+    if body.description is not None:
+        rule.description = body.description.strip()
+    if body.amount is not None:
+        rule.amount = body.amount
+    if body.day_of_month is not None:
+        rule.day_of_month = body.day_of_month
+    if body.ask_amount is not None:
+        rule.ask_amount = body.ask_amount
+    if body.active is not None:
+        rule.active = body.active
+    await record(
+        session,
+        module=svc.MODULE,
+        action="update",
+        entity="recurring_rule",
+        entity_id=rule.id,
+        snapshot=before,
+        source="dashboard",
+        batch_id=uuid.uuid4(),
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+@router.delete("/recurring/{rule_id}")
+async def delete_recurring_api(
+    rule_id: int, session: AsyncSession = Depends(get_db)
+) -> dict[str, bool]:
+    try:
+        await m6.delete_recurring_rule(session, rule_id=rule_id, source="dashboard")
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- M6: Reports
+
+
+@router.get("/reports")
+async def reports_api(
+    cycle_offset: int = Query(0, ge=-24, le=0),
+    account_id: int | None = Query(None),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await m6.build_cycle_report(
+        session, _now(), cycle_offset=cycle_offset, account_id=account_id
+    )
