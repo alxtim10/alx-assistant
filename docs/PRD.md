@@ -31,7 +31,7 @@ Tidak termasuk v1:
 - Sinkronisasi otomatis dengan mutasi bank atau e-wallet; semua transaksi dicatat lewat chat atau dashboard.
 - Shell bebas atau SQL bebas yang dipicu LLM.
 - Akses ke database lain selain database milik bot ini.
-- Voice note, foto struk, dan integrasi Google Calendar (direncanakan setelah v1).
+- Voice note dan foto struk (direncanakan setelah v1).
 - Router modul dan pencarian semantik (pgvector) untuk notes (v2).
 
 ## Keputusan yang sudah dikunci
@@ -299,6 +299,25 @@ Pembelian dengan cicilan dihitung penuh pada bulan pembelian. Dashboard tetap me
 - Jumlah koin diubah lewat chat ("btc di toko sekarang 0.0045") dengan tool `set_holding`. Bibit tetap manual lewat `set_balance`.
 - **Aturan merchant:** setiap koreksi kategori (tombol Kategori atau lewat chat) menyimpan merchant atau deskripsi yang dinormalisasi beserta kategorinya ke `merchant_rules`. Rule diterapkan setelah LLM menebak: kalau cocok, kategori dari rule yang dipakai. Satu koreksi cukup untuk membuat rule; rule yang salah bisa dihapus di dashboard.
 
+### Target tabungan (M6.5)
+
+Target tabungan adalah dana yang **disisihkan secara virtual** di akun yang sudah ada (misalnya Seabank), tanpa memindahkan uang. Ini bukan transaksi, jadi tidak mengubah saldo atau laporan pengeluaran.
+
+- Tabel `savings_goals` (nama, target, tenggat, akun) dan `goal_allocations` (sisihkan atau pakai, nominal, tanggal).
+- "nabung buat laptop 15jt sampai Juni" membuat target; "sisihkan 500rb buat laptop" menambah progres; "pakai 2jt dari tabungan laptop" menguranginya.
+- Bot menghitung saran per siklus (sisa target / siklus tersisa), dan saran itu masuk ke rencana gajian. Sisa bebas di rencana gajian sudah dikurangi alokasi tabungan.
+- Saldo akun yang tampil dipecah menjadi "tersisihkan" dan "bebas dipakai".
+
+### Saran keuangan hari gajian (M6.5)
+
+Pada hari gajian efektif, bot mengirim strategi alokasi gaji berdasarkan data pemilik, dengan gaya penasihat keuangan.
+
+- **Hari gajian efektif:** tanggal 25; kalau jatuh di Sabtu, Minggu, atau libur nasional, maju ke hari kerja sebelumnya. Siklus gajian dimulai dari hari gajian efektif ini.
+- **Data yang dipakai:** gaji siklus ini, cicilan jatuh tempo, sisa utang per cicilan beserta bulan lunasnya, dana darurat (saldo bebas dibanding pengeluaran rata-rata), budget, transaksi berulang, portofolio (Bibit, Tokocrypto, porsi crypto), target tabungan, dan tren pengeluaran.
+- **Urutan prioritas:** kewajiban siklus ini, dana darurat minimal, pelunasan lebih cepat dengan metode snowball (sisa utang terkecil lebih dulu, tanpa perlu data bunga), target tabungan, lalu investasi.
+- **Bentuk:** kondisi singkat, 3–5 aksi dengan nominal, alasan, dan risiko, plus tombol untuk menerapkan alokasi (budget dan target tabungan).
+- **Batasan:** saran bersifat edukatif, bukan nasihat dari penasihat keuangan berlisensi; tidak memberi rekomendasi membeli atau menjual aset tertentu, dan tidak pernah menyarankan utang baru untuk investasi.
+
 ### Tools
 
 | Tool | Fungsi | Parameter utama |
@@ -433,6 +452,16 @@ Nilai argumen dibatasi ke daftar yang diizinkan, dan diteruskan sebagai argumen,
 - `sudo` dibatasi lewat `/etc/sudoers.d/assistant` ke perintah spesifik saja.
 - Timeout 30 detik per eksekusi; output dipotong agar muat dalam batas 4096 karakter pesan Telegram.
 - Semua eksekusi dicatat di `command_runs` (waktu, action, args, exit code, output, pemicu) dan tampil di dashboard.
+
+## Modul Calendar (M7)
+
+Calendar menghubungkan bot ke Google Calendar pemilik lewat OAuth, sehingga jadwal bisa dibaca dan diatur dari chat.
+
+- **Koneksi:** login Google sekali dari dashboard. Refresh token disimpan terenkripsi di database dan bisa diputus dari dashboard.
+- **Tools:** `list_events`, `create_event`, `update_event`, `delete_event` (dengan konfirmasi), `find_free_slots`.
+- **Agenda pagi:** setiap hari pukul 07:30 bot mengirim event hari ini, tagihan yang jatuh tempo, dan reminder hari itu dalam satu pesan.
+- **Sinkronisasi cicilan:** jadwal jatuh tempo cicilan dibuat sebagai event (satu arah, idempoten, ID event disimpan agar tidak dobel).
+- Semua waktu memakai zona Asia/Jakarta.
 
 ## Aturan hapus data & keamanan
 
@@ -634,9 +663,11 @@ Urutannya Telegram dulu, dashboard belakangan, Ops paling akhir. Setelah 1–2 m
 | M3 · Notes + memory | Simpan, tambah, cari (full-text), resolusi "ini", ringkasan obrolan harian, `user_facts` + `remember_fact` | "Catet dong" berjalan dan bot memakai fakta yang diingat |
 | M4 · Dashboard v1 | Login, overview, transaksi, akun, kategori, reminders, cicilan, notes, memory, trash, biaya Gemini | Data bisa dirapikan dari browser |
 | M5 · Ops | Allowlist, tombol konfirmasi, `command_runs`, user Linux + sudoers, /sh dan /sql manual, deploy diri sendiri, halaman Ops di dashboard, reminder `run_action` | Cek dan restart service dari chat dengan aman |
-| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, laporan, budget per siklus, rencana gajian, transaksi berulang (lewat CC), laporan akhir siklus, insight otomatis | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
+| M6 · Finance lanjutan | Cicilan baru lewat chat ("beli X pake spaylater 3x"), `summarize`, laporan, budget per siklus, rencana gajian, transaksi berulang (lewat CC), laporan akhir siklus, insight otomatis, target tabungan, saran keuangan hari gajian | Pertanyaan "berapa…" terjawab dan tagihan tidak ada yang terlewat |
 
-Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, Google Calendar, pelacakan piutang, target tabungan.
+**M7 · Google Calendar:** koneksi OAuth dari dashboard, baca/buat/ubah event lewat chat, cek slot kosong, agenda pagi yang menggabungkan kalender + tagihan + reminder, dan jatuh tempo cicilan otomatis jadi event. Selesai kalau "jadwal besok apa?" dan "bikin meeting Jumat jam 2" berjalan, dan agenda pagi masuk tiap hari.
+
+Setelah v1: router modul, pgvector untuk notes, foto struk dan voice note, pelacakan piutang.
 
 ## Risiko & open questions
 
