@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import functools
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -11,8 +11,10 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.confirmations.service import register_executor
 from app.core.contracts import PendingRequest, Reply, Tool, ToolContext, ToolResult
+from app.modules.finance import m6
 from app.modules.finance import render
 from app.modules.finance import service as svc
+from app.modules.finance.fmt import rupiah
 from app.modules.finance.periods import PERIOD_HELP, validate_period_spec
 
 
@@ -177,12 +179,29 @@ async def log_transactions(args: LogTransactionsArgs, ctx: ToolContext) -> ToolR
     batch = await svc.create_transactions(
         ctx.session, items, now=ctx.now, source=ctx.source, message_id=ctx.message_id
     )
+    alerts = await m6.check_budget_alerts(ctx.session, ctx.now, batch.txns)
+    plan_view = None
+    for t in batch.txns:
+        if await m6.is_salary_txn(ctx.session, t):
+            plan_view = await m6.build_or_update_cycle_plan(ctx.session, ctx.now)
+            break
     await ctx.session.commit()
     names = await render.load_names(ctx.session)
     card = render.created_card(batch, names, ctx.now)
+    extra_blocks: list[str] = []
+    if alerts:
+        extra_blocks.append("\n".join(alerts))
+    if plan_view is not None:
+        extra_blocks.append(render.cycle_plan_text(plan_view))
+    if extra_blocks:
+        card = Reply(card.text + "\n\n" + "\n\n".join(extra_blocks), card.buttons)
     return ToolResult(
         ok=True, terminal=True, card=card, message=card.text,
-        data={"transactions": [_txn_data(t, names) for t in batch.txns]},
+        data={
+            "transactions": [_txn_data(t, names) for t in batch.txns],
+            "budget_alerts": alerts,
+            "cycle_plan_triggered": plan_view is not None,
+        },
     )  # fmt: skip
 
 
@@ -354,6 +373,194 @@ async def set_holding(args: SetHoldingArgs, ctx: ToolContext) -> ToolResult:
     )
 
 
+# --------------------------------------------------------------------------- M6 tools
+
+
+class CreateInstallmentArgs(BaseModel):
+    description: str = Field(min_length=1, max_length=128, description="Nama barang/keperluan, mis. 'Sepatu'")
+    principal: int = Field(gt=0, description="Total harga pokok barang (rupiah bulat), mis. 900000")
+    account: str = Field(description="Akun cicilan/paylater, mis. 'SPayLater', 'SPinjam', 'Indodana'")
+    tenor_months: int = Field(ge=1, le=120, description="Jumlah cicilan dalam bulan, mis. 3")
+    monthly_fee: int = Field(0, ge=0, description="Bunga/biaya tambahan per bulan (rupiah), default 0")
+    category: str | None = Field(None, description="Kategori belanja (mis. 'Shopping'); otomatis ditebak jika kosong")
+    first_due_date: date | None = Field(None, description="Tanggal jatuh tempo pertama (YYYY-MM-DD) jika disebut user")
+    pay_from_account: str | None = Field(None, description="Akun pembayar cicilan opsional")
+
+
+class SetBudgetArgs(BaseModel):
+    category: str = Field(description="Nama kategori pengeluaran (boleh kategori induk, mis. 'Jajan' atau 'Food')")
+    amount: int = Field(gt=0, description="Batas budget per siklus gajian (rupiah bulat)")
+
+
+class ListBudgetsArgs(BaseModel):
+    pass
+
+
+class DeleteBudgetArgs(BaseModel):
+    category: str = Field(description="Nama kategori atau ID budget yang akan dihapus")
+
+
+class CreateRecurringRuleArgs(BaseModel):
+    description: str = Field(min_length=1, max_length=160, description="Deskripsi, mis. 'Netflix' atau 'Listrik mobil'")
+    day_of_month: int = Field(ge=1, le=31, description="Tanggal jatuh tempo tiap bulan (1-31)")
+    account: str | None = Field(None, description="Akun pembayaran, mis. 'Credit Card' atau default")
+    category: str | None = Field(None, description="Kategori pengeluaran, mis. 'Subscriptions' atau 'Bills'")
+    amount: int | None = Field(None, gt=0, description="Nominal tetap (rupiah); kosong jika nominal berubah-ubah")
+    merchant: str | None = Field(None, description="Nama merchant opsional")
+    ask_amount: bool = Field(False, description="True jika nominal berubah-ubah dan bot harus tanya tiap bulan")
+
+
+class ListRecurringRulesArgs(BaseModel):
+    pass
+
+
+class DeleteRecurringRuleArgs(BaseModel):
+    rule_id: int = Field(gt=0, description="ID aturan transaksi berulang")
+
+
+@_safe
+async def create_installment_tool(args: CreateInstallmentArgs, ctx: ToolContext) -> ToolResult:
+    res = await m6.create_installment(
+        ctx.session,
+        description=args.description,
+        principal=args.principal,
+        account=args.account,
+        tenor_months=args.tenor_months,
+        monthly_fee=args.monthly_fee,
+        category=args.category,
+        first_due_date=args.first_due_date,
+        pay_from_account=args.pay_from_account,
+        now=ctx.now,
+        source=ctx.source,
+        message_id=ctx.message_id,
+    )
+    if res.needs_due_date:
+        return ToolResult(
+            ok=False,
+            message=(
+                f"Akun {res.account_name} belum punya aturan tanggal jatuh tempo. "
+                "Tanyakan ke pengguna tanggal jatuh tempo cicilan pertamanya (YYYY-MM-DD)."
+            ),
+            data={"needs_due_date": True, "account": res.account_name},
+        )
+    await ctx.session.commit()
+    card = render.installment_created_card(res)
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=card,
+        message=card.text,
+        data={
+            "plan_id": res.plan.id if res.plan else None,
+            "expense_txn_id": res.expense_txn.id if res.expense_txn else None,
+            "principal": res.principal,
+            "tenor_months": res.tenor_months,
+            "monthly_amount": res.monthly_amount,
+            "monthly_fee": res.monthly_fee,
+        },
+    )
+
+
+@_safe
+async def set_budget_tool(args: SetBudgetArgs, ctx: ToolContext) -> ToolResult:
+    b, cat_name = await m6.set_budget(
+        ctx.session, category=args.category, amount=args.amount, source=ctx.source
+    )
+    await ctx.session.commit()
+    text = f"🎯 Budget {cat_name} ditetapkan {rupiah(b.amount)} per siklus gajian."
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=Reply(text),
+        message=text,
+        data={"id": b.id, "category": cat_name, "amount": b.amount},
+    )
+
+
+@_safe
+async def list_budgets_tool(args: ListBudgetsArgs, ctx: ToolContext) -> ToolResult:
+    statuses = await m6.budget_statuses(ctx.session, ctx.now)
+    text = render.budgets_text(statuses)
+    return ToolResult(
+        ok=True,
+        message=text,
+        data={
+            "budgets": [
+                {
+                    "id": s.id,
+                    "category": s.category_name,
+                    "limit": s.limit,
+                    "spent": s.spent,
+                    "remaining": s.remaining,
+                    "pct": s.pct,
+                }
+                for s in statuses
+            ]
+        },
+    )
+
+
+@_safe
+async def delete_budget_tool(args: DeleteBudgetArgs, ctx: ToolContext) -> ToolResult:
+    cat_name = await m6.delete_budget(
+        ctx.session, category_or_id=args.category, source=ctx.source
+    )
+    await ctx.session.commit()
+    text = f"🗑 Budget {cat_name} dihapus."
+    return ToolResult(ok=True, terminal=True, card=Reply(text), message=text)
+
+
+@_safe
+async def create_recurring_rule_tool(args: CreateRecurringRuleArgs, ctx: ToolContext) -> ToolResult:
+    rule, acc_name, cat_name = await m6.create_recurring_rule(
+        ctx.session,
+        description=args.description,
+        day_of_month=args.day_of_month,
+        account=args.account,
+        category=args.category,
+        amount=args.amount,
+        merchant=args.merchant,
+        ask_amount=args.ask_amount,
+        source=ctx.source,
+    )
+    await ctx.session.commit()
+    nom = "tanya nominal tiap bulan" if rule.ask_amount or rule.amount is None else rupiah(rule.amount)
+    text = (
+        f"🔄 Transaksi berulang disimpan (#{rule.id})\n"
+        f"{rule.description} · {nom}\n"
+        f"Tiap tanggal {rule.day_of_month} · {cat_name} · {acc_name}"
+    )
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=Reply(text),
+        message=text,
+        data={"id": rule.id, "description": rule.description, "day_of_month": rule.day_of_month},
+    )
+
+
+@_safe
+async def list_recurring_rules_tool(args: ListRecurringRulesArgs, ctx: ToolContext) -> ToolResult:
+    rules = await m6.list_recurring_rules(ctx.session)
+    if not rules:
+        return ToolResult(ok=True, message="Belum ada transaksi berulang aktif.", data={"rules": []})
+    lines = ["🔄 Transaksi berulang aktif:"]
+    for r in rules:
+        nom = "tanya nominal" if r["ask_amount"] or r["amount"] is None else rupiah(r["amount"])
+        lines.append(
+            f"• #{r['id']} {r['description']} · {nom} · tgl {r['day_of_month']} ({r['account_name']})"
+        )
+    return ToolResult(ok=True, message="\n".join(lines), data={"rules": rules})
+
+
+@_safe
+async def delete_recurring_rule_tool(args: DeleteRecurringRuleArgs, ctx: ToolContext) -> ToolResult:
+    desc = await m6.delete_recurring_rule(ctx.session, rule_id=args.rule_id, source=ctx.source)
+    await ctx.session.commit()
+    text = f"🗑 Transaksi berulang '{desc}' dinonaktifkan."
+    return ToolResult(ok=True, terminal=True, card=Reply(text), message=text)
+
+
 TOOLS: list[Tool] = [
     Tool(
         "log_transactions",
@@ -401,5 +608,41 @@ TOOLS: list[Tool] = [
         "set_holding",
         "Perbarui jumlah aset di akun investasi (mis. BTC atau IDR di Tokocrypto).",
         SetHoldingArgs, set_holding,
+    ),
+    Tool(
+        "create_installment",
+        "Catat pembelian cicilan baru (mis. 'beli sepatu 900k pake spaylater 3x bunga 15rb'): "
+        "membuat expense pokok + installment_plan + jadwal otomatis.",
+        CreateInstallmentArgs, create_installment_tool,
+    ),
+    Tool(
+        "set_budget",
+        "Tetapkan atau ubah budget pengeluaran per siklus gajian untuk sebuah kategori (boleh induk).",
+        SetBudgetArgs, set_budget_tool,
+    ),
+    Tool(
+        "list_budgets",
+        "Daftar budget aktif beserta realisasi dan sisa di siklus gajian berjalan.",
+        ListBudgetsArgs, list_budgets_tool,
+    ),
+    Tool(
+        "delete_budget",
+        "Hapus / nonaktifkan budget untuk kategori tertentu.",
+        DeleteBudgetArgs, delete_budget_tool,
+    ),
+    Tool(
+        "create_recurring_rule",
+        "Buat aturan transaksi berulang bulanan (mis. 'netflix 186rb tiap tanggal 5 pake cc').",
+        CreateRecurringRuleArgs, create_recurring_rule_tool,
+    ),
+    Tool(
+        "list_recurring_rules",
+        "Daftar aturan transaksi berulang yang aktif.",
+        ListRecurringRulesArgs, list_recurring_rules_tool,
+    ),
+    Tool(
+        "delete_recurring_rule",
+        "Nonaktifkan aturan transaksi berulang berdasarkan ID.",
+        DeleteRecurringRuleArgs, delete_recurring_rule_tool,
     ),
 ]

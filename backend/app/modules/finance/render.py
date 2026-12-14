@@ -259,3 +259,122 @@ def installments_text(views: list[svc.PlanView]) -> str:
         lines.append("\nProyeksi cicilan per bulan:")
         lines += [f"{mon_year(d)}  {rupiah(amt)}" for d, amt in proj]
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- M6 renderers
+
+
+def installment_created_card(res: Any) -> Reply:
+    fee_part = f" + bunga {rupiah(res.monthly_fee)}/bln" if res.monthly_fee else ""
+    per_month = rupiah(res.monthly_amount + res.monthly_fee)
+    last_due = d_mon_year(res.last_due_date) if res.last_due_date else "-"
+    lines = [
+        f"🧾 Cicilan dicatat: {res.description}",
+        f"Total: {rupiah(res.principal)} ({res.account_name} · {res.category_name or 'Shopping'})",
+        f"Cicilan: {res.tenor_months}× {per_month}/bln (pokok {rupiah(res.monthly_amount)}{fee_part})",
+        f"Lunas: {last_due}",
+    ]
+    if res.budget_alerts:
+        lines.extend(res.budget_alerts)
+    buttons = [[("↩️ Undo", cb("ui", res.plan.id))]] if res.plan else []
+    return Reply("\n".join(lines), buttons)
+
+
+def budgets_text(statuses: list[Any], *, heading: str = "🎯 Status budget siklus ini") -> str:
+    if not statuses:
+        return "Belum ada budget aktif."
+    lines = [heading]
+    for st in statuses:
+        icon = "🚨" if st.pct >= 100 else ("⚠️" if st.pct >= 80 else "•")
+        sisa = f"sisa {rupiah(st.remaining)}" if st.remaining >= 0 else f"lewat {rupiah(-st.remaining)}"
+        lines.append(
+            f"{icon} {st.category_name}: {rupiah(st.spent)} / {rupiah(st.limit)} ({st.pct}%, {sisa})"
+        )
+    return "\n".join(lines)
+
+
+def cycle_plan_text(view: Any) -> str:
+    lines = [
+        f"💼 Rencana gajian ({view.period_label})",
+        f"Gaji / pemasukan: {rupiah(view.income_total)}",
+        f"• Cicilan jatuh tempo: -{rupiah(view.installments_due)}",
+        f"• Transaksi berulang: -{rupiah(view.recurring_total)}",
+        f"• Total budget: -{rupiah(view.budget_total)}",
+        f"Sisa bebas: {rupiah(view.free_amount)}",
+    ]
+    if view.spent_so_far or view.installments_paid_so_far:
+        lines += [
+            "",
+            f"Realisasi sejauh ini: belanja {rupiah(view.spent_so_far)}"
+            + (f" · cicilan terbayar {rupiah(view.installments_paid_so_far)}" if view.installments_paid_so_far else ""),
+        ]
+    return "\n".join(lines)
+
+
+def report_text(
+    rep: dict[str, Any],
+    *,
+    title: str = "📊 Laporan siklus",
+    include_budgets: bool = False,
+) -> str:
+    delta = rep["expense_delta"]
+    delta_str = signed_rupiah(delta) if rep["last_cycle_expense"] else "-"
+    lines = [
+        f"{title} ({rep['period_label']})",
+        f"Pemasukan: {rupiah(rep['total_income'])}",
+        f"Pengeluaran: {rupiah(rep['total_expense'])} (siklus lalu {rupiah(rep['last_cycle_expense'])}, {delta_str})",
+        f"Cicilan terbayar: {rupiah(rep['installments_paid'])}",
+    ]
+    cats = rep.get("categories") or []
+    if cats:
+        lines.append("\nTop 5 kategori:")
+        for c in cats[:5]:
+            lines.append(f"• {c['name']}  {rupiah(c['total'])} ({c['count']})")
+    if include_budgets and rep.get("budgets"):
+        lines.append("")
+        lines.append("Status budget:")
+        for b in rep["budgets"]:
+            icon = "🚨" if b["pct"] >= 100 else ("⚠️" if b["pct"] >= 80 else "•")
+            rem = b["remaining"]
+            sisa = f"sisa {rupiah(rem)}" if rem >= 0 else f"lewat {rupiah(-rem)}"
+            lines.append(
+                f"{icon} {b['category_name']}: {rupiah(b['spent'])} / {rupiah(b['limit'])} ({b['pct']}%, {sisa})"
+            )
+    insights = rep.get("insights") or []
+    if insights:
+        lines.append("\n💡 Insight (vs rata-rata 3 siklus lalu):")
+        for ins in insights[:5]:
+            arrow = "⬆️" if ins["direction"] == "up" else "⬇️"
+            sign = "+" if ins["pct_change"] > 0 else ""
+            lines.append(
+                f"{arrow} {ins['category']}: {sign}{ins['pct_change']}% "
+                f"({rupiah(ins['current'])} vs rata-rata {rupiah(ins['avg_prev_3'])})"
+            )
+    return "\n".join(lines)
+
+
+def recurring_created_card(
+    rule: Any,
+    txn: Transaction,
+    acc_name: str,
+    cat_name: str,
+    now: datetime,
+    batch_id: uuid.UUID,
+    alerts: list[str] | None = None,
+) -> Reply:
+    lines = [
+        f"🔄 Transaksi berulang dicatat: {rule.description} · {rupiah(txn.amount)}",
+        f"{cat_name} · {acc_name} · {when_label(txn.occurred_at, now)}                  #{txn.id}",
+    ]
+    if alerts:
+        lines.extend(alerts)
+    return Reply("\n".join(lines), [[("↩️ Undo", cb("u", batch_id.hex))]])
+
+
+def recurring_ask_card(rule: Any, acc_name: str, cat_name: str) -> Reply:
+    text = (
+        f"🔄 Tagihan berulang jatuh tempo hari ini: {rule.description}\n"
+        f"Akun: {acc_name} · Kategori: {cat_name}\n"
+        "Berapa nominalnya bulan ini? (balas langsung nominalnya, atau tekan Lewati)"
+    )
+    return Reply(text, [[("⏭ Lewati", cb("rskip", rule.id))]])

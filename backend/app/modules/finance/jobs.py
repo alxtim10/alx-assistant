@@ -10,7 +10,9 @@ import httpx
 from sqlalchemy import select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from app.core.audit.models import AuditLog
 from app.core.contracts import JobContext
+from app.modules.finance import m6
 from app.modules.finance import render
 from app.modules.finance import service as svc
 from app.modules.finance.fmt import TZ, d_mon_year, rupiah
@@ -70,6 +72,10 @@ async def daily_recap_job(ctx: JobContext) -> None:
     lines += [f"• {g.name}  {rupiah(g.total)}  ({g.count})" for g in exp.groups]
     if inc.count:
         lines.append(f"\nPemasukan: {rupiah(inc.total)} ({inc.count} transaksi)")
+    budgets = await m6.budget_statuses(ctx.session, ctx.now)
+    if budgets:
+        lines.append("")
+        lines.append(render.budgets_text(budgets, heading="🎯 Sisa budget siklus ini"))
     lines.append("\nAda pengeluaran hari ini yang belum dicatat?")
     await ctx.bot.send_message(chat_id=ctx.chat_id, text="\n".join(lines))
 
@@ -129,6 +135,16 @@ async def weekly_reconcile_job(ctx: JobContext) -> None:
                 InlineKeyboardButton(f"✏️ Update {r.name}", callback_data=render.cb("rupd", r.account_id)),
             ]
         )
+    insights = await m6.compute_insights(ctx.session, ctx.now)
+    if insights:
+        lines.append("\n💡 Insight pengeluaran (vs rata-rata 3 siklus lalu):")
+        for ins in insights[:5]:
+            arrow = "⬆️" if ins.direction == "up" else "⬇️"
+            sign = "+" if ins.pct_change > 0 else ""
+            lines.append(
+                f"{arrow} {ins.category}: {sign}{ins.pct_change}% "
+                f"({rupiah(ins.current)} vs rata-rata {rupiah(ins.avg_prev_3)})"
+            )
     await ctx.bot.send_message(
         chat_id=ctx.chat_id,
         text="\n".join(lines),
@@ -180,3 +196,61 @@ async def daily_valuation_job(
         await svc.record_valuation(ctx.session, acc.id, target, now=ctx.now, description=desc)
 
     await ctx.session.commit()
+
+
+async def recurring_daily_job(ctx: JobContext) -> None:
+    """Job harian 08:00 WIB: jalankan recurring_rules yang jatuh tempo hari ini."""
+    res = await m6.run_recurring_for_day(ctx.session, ctx.now)
+    await ctx.session.commit()
+
+    for rule, txn, acc_name, cat_name, alerts in res.created:
+        batch_id = await ctx.session.scalar(
+            select(AuditLog.batch_id)
+            .where(
+                AuditLog.entity == "transaction",
+                AuditLog.entity_id == txn.id,
+                AuditLog.action == "create",
+            )
+            .order_by(AuditLog.id.desc())
+            .limit(1)
+        )
+        if batch_id is None:
+            continue
+        card = render.recurring_created_card(rule, txn, acc_name, cat_name, ctx.now, batch_id, alerts)
+        kb = (
+            InlineKeyboardMarkup(
+                [[InlineKeyboardButton(lbl, callback_data=cb) for lbl, cb in row] for row in card.buttons]
+            )
+            if card.buttons
+            else None
+        )
+        await ctx.bot.send_message(chat_id=ctx.chat_id, text=card.text, reply_markup=kb)
+
+    for rule, acc_name, cat_name in res.ask_amount_rules:
+        card = render.recurring_ask_card(rule, acc_name, cat_name)
+        kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton(lbl, callback_data=cb) for lbl, cb in row] for row in card.buttons]
+        )
+        await ctx.bot.send_message(chat_id=ctx.chat_id, text=card.text, reply_markup=kb)
+
+
+async def payday_check_job(ctx: JobContext) -> None:
+    """Pukul 12:00 WIB di hari gajian (default tgl 25): tanya jika gaji belum tercatat."""
+    payday = await svc.get_payday(ctx.session)
+    today = ctx.now.astimezone(TZ).date()
+    if today.day != payday:
+        return
+    if await m6.has_salary_in_cycle(ctx.session, ctx.now):
+        return
+    await ctx.bot.send_message(chat_id=ctx.chat_id, text="💼 Sudah gajian? Berapa?")
+
+
+async def cycle_end_report_job(ctx: JobContext) -> None:
+    """Pukul 21:00 WIB sehari sebelum gajian (default tgl 24): laporan akhir siklus + budget + insight."""
+    payday = await svc.get_payday(ctx.session)
+    tomorrow = ctx.now.astimezone(TZ).date() + timedelta(days=1)
+    if tomorrow.day != payday:
+        return
+    rep = await m6.build_cycle_report(ctx.session, ctx.now, cycle_offset=0)
+    text = render.report_text(rep, title="📊 Laporan akhir siklus", include_budgets=True)
+    await ctx.bot.send_message(chat_id=ctx.chat_id, text=text)
