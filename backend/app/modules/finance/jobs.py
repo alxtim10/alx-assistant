@@ -12,6 +12,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.core.audit.models import AuditLog
 from app.core.contracts import JobContext
+from app.modules.finance import advisor
 from app.modules.finance import m6
 from app.modules.finance import render
 from app.modules.finance import service as svc
@@ -235,21 +236,65 @@ async def recurring_daily_job(ctx: JobContext) -> None:
 
 
 async def payday_check_job(ctx: JobContext) -> None:
-    """Pukul 12:00 WIB di hari gajian (default tgl 25): tanya jika gaji belum tercatat."""
-    payday = await svc.get_payday(ctx.session)
+    """Pukul 12:00 WIB di hari gajian efektif: tanya jika gaji belum tercatat (rentang -3 hari s.d. hari H)."""
+    cal = await svc.get_cycle_calendar(ctx.session)
     today = ctx.now.astimezone(TZ).date()
-    if today.day != payday:
+    if not cal.is_effective_payday(today):
         return
-    if await m6.has_salary_in_cycle(ctx.session, ctx.now):
+    if await m6.has_salary_in_cycle(ctx.session, ctx.now, cycle_start_override=today):
         return
     await ctx.bot.send_message(chat_id=ctx.chat_id, text="💼 Sudah gajian? Berapa?")
 
 
+async def payday_advisor_job(ctx: JobContext) -> None:
+    """Pukul 09:00 WIB:
+    - Di hari gajian efektif: kirim rencana gajian + saran keuangan (idempoten per siklus).
+    - Sehari setelah hari gajian efektif: jika belum ada gaji, kirim SATU pengingat lagi lalu berhenti."""
+    cal = await svc.get_cycle_calendar(ctx.session)
+    today = ctx.now.astimezone(TZ).date()
+    yesterday = today - timedelta(days=1)
+
+    if cal.is_effective_payday(today):
+        plan_view = await m6.build_or_update_cycle_plan(
+            ctx.session, ctx.now, cycle_start_override=today
+        )
+        adv_gen, is_new = await advisor.generate_advisor_note(
+            ctx.session,
+            ctx.now,
+            llm=ctx.advisor_llm or ctx.llm,
+            cycle_start_override=today,
+        )
+        await ctx.session.commit()
+        if is_new:
+            await ctx.bot.send_message(chat_id=ctx.chat_id, text=render.cycle_plan_text(plan_view))
+            reply = advisor.advisor_reply(adv_gen.note)
+            kb = (
+                InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(lbl, callback_data=cb) for lbl, cb in row] for row in reply.buttons]
+                )
+                if reply.buttons
+                else None
+            )
+            await ctx.bot.send_message(chat_id=ctx.chat_id, text=reply.text, reply_markup=kb)
+    elif cal.is_effective_payday(yesterday):
+        if await m6.has_salary_in_cycle(ctx.session, ctx.now, cycle_start_override=yesterday):
+            return
+        reminded = await svc.get_setting(ctx.session, "payday_reminded_cycle")
+        if reminded == yesterday.isoformat():
+            return
+        await svc.set_setting(ctx.session, "payday_reminded_cycle", yesterday.isoformat())
+        await ctx.session.commit()
+        await ctx.bot.send_message(
+            chat_id=ctx.chat_id,
+            text="💼 Pengingat gajian: gaji siklus ini belum tercatat. Sudah gajian? Berapa?",
+        )
+
+
 async def cycle_end_report_job(ctx: JobContext) -> None:
-    """Pukul 21:00 WIB sehari sebelum gajian (default tgl 24): laporan akhir siklus + budget + insight."""
-    payday = await svc.get_payday(ctx.session)
+    """Pukul 21:00 WIB malam sebelum hari gajian efektif: laporan akhir siklus + budget + insight."""
+    cal = await svc.get_cycle_calendar(ctx.session)
     tomorrow = ctx.now.astimezone(TZ).date() + timedelta(days=1)
-    if tomorrow.day != payday:
+    if not cal.is_effective_payday(tomorrow):
         return
     rep = await m6.build_cycle_report(ctx.session, ctx.now, cycle_offset=0)
     text = render.report_text(rep, title="📊 Laporan akhir siklus", include_budgets=True)

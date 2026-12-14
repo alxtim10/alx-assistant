@@ -165,7 +165,8 @@ async def pg_session_factory(pg_url):
     async with sf() as s:
         await s.execute(
             text(
-                "TRUNCATE notes, user_facts, conversation_summaries, "
+                "TRUNCATE advisor_notes, goal_allocations, savings_goals, holiday_overrides, "
+                "recurring_rules, cycle_plans, budgets, notes, user_facts, conversation_summaries, "
                 "holdings, merchant_rules, reminder_runs, reminders, pending_actions, "
                 "scheduled_jobs, telegram_updates, messages, audit_log, installment_schedule, "
                 "installment_plans, transactions, categories, accounts, finance_settings "

@@ -11,10 +11,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.confirmations.service import register_executor
 from app.core.contracts import PendingRequest, Reply, Tool, ToolContext, ToolResult
+from app.modules.finance import advisor
 from app.modules.finance import m6
 from app.modules.finance import render
+from app.modules.finance import savings as sav_svc
 from app.modules.finance import service as svc
-from app.modules.finance.fmt import rupiah
+from app.modules.finance.fmt import TZ, rupiah
 from app.modules.finance.periods import PERIOD_HELP, validate_period_spec
 
 
@@ -181,10 +183,27 @@ async def log_transactions(args: LogTransactionsArgs, ctx: ToolContext) -> ToolR
     )
     alerts = await m6.check_budget_alerts(ctx.session, ctx.now, batch.txns)
     plan_view = None
+    salary_cycle: date | None = None
+    cal = await svc.get_cycle_calendar(ctx.session)
     for t in batch.txns:
         if await m6.is_salary_txn(ctx.session, t):
-            plan_view = await m6.build_or_update_cycle_plan(ctx.session, ctx.now)
+            salary_cycle = cal.salary_target_cycle_start(t.occurred_at.astimezone(TZ).date())
+            plan_view = await m6.build_or_update_cycle_plan(
+                ctx.session, ctx.now, cycle_start_override=salary_cycle
+            )
             break
+
+    extra_cards: list[Reply] = []
+    if plan_view is not None:
+        adv_gen, is_new = await advisor.generate_advisor_note(
+            ctx.session,
+            ctx.now,
+            llm=ctx.advisor_llm,
+            cycle_start_override=salary_cycle,
+        )
+        if is_new:
+            extra_cards.append(advisor.advisor_reply(adv_gen.note))
+
     await ctx.session.commit()
     names = await render.load_names(ctx.session)
     card = render.created_card(batch, names, ctx.now)
@@ -196,11 +215,12 @@ async def log_transactions(args: LogTransactionsArgs, ctx: ToolContext) -> ToolR
     if extra_blocks:
         card = Reply(card.text + "\n\n" + "\n\n".join(extra_blocks), card.buttons)
     return ToolResult(
-        ok=True, terminal=True, card=card, message=card.text,
+        ok=True, terminal=True, card=card, extra_cards=extra_cards, message=card.text,
         data={
             "transactions": [_txn_data(t, names) for t in batch.txns],
             "budget_alerts": alerts,
             "cycle_plan_triggered": plan_view is not None,
+            "advisor_triggered": bool(extra_cards),
         },
     )  # fmt: skip
 
@@ -292,11 +312,21 @@ async def set_balance(args: SetBalanceArgs, ctx: ToolContext) -> ToolResult:
 @_safe
 async def get_balances(args: GetBalancesArgs, ctx: ToolContext) -> ToolResult:
     rep = await svc.get_balances(ctx.session, args.account)
+    earmarks = await sav_svc.account_earmarks(ctx.session)
     return ToolResult(
         ok=True,
-        message=render.balance_text(rep),
+        message=render.balance_text(rep, earmarks),
         data={
-            "accounts": [{"name": r.name, "type": r.type, "balance": r.balance} for r in rep.rows],
+            "accounts": [
+                {
+                    "name": r.name,
+                    "type": r.type,
+                    "balance": r.balance,
+                    "allocated": earmarks.get(r.account_id, 0),
+                    "free_balance": r.balance - earmarks.get(r.account_id, 0),
+                }
+                for r in rep.rows
+            ],
             "assets": rep.assets, "debt": rep.debt, "net_worth": rep.net_worth,
         },
     )  # fmt: skip
@@ -561,6 +591,134 @@ async def delete_recurring_rule_tool(args: DeleteRecurringRuleArgs, ctx: ToolCon
     return ToolResult(ok=True, terminal=True, card=Reply(text), message=text)
 
 
+# --------------------------------------------------------------------------- M6.5 savings goals
+
+
+class CreateGoalArgs(BaseModel):
+    name: str = Field(min_length=1, max_length=120, description="Nama target tabungan, mis. 'Laptop'")
+    target_amount: int = Field(gt=0, description="Nominal target dalam rupiah bulat")
+    target_date: date = Field(description="Tanggal tenggat target (YYYY-MM-DD)")
+    account: str | None = Field(None, description="Akun tempat dana disisihkan, mis. 'Seabank'")
+
+
+class AllocateToGoalArgs(BaseModel):
+    goal: str | int = Field(description="Nama atau ID target tabungan")
+    amount: int = Field(gt=0, description="Nominal yang disisihkan (rupiah bulat)")
+    note: str | None = None
+
+
+class WithdrawFromGoalArgs(BaseModel):
+    goal: str | int = Field(description="Nama atau ID target tabungan")
+    amount: int = Field(gt=0, description="Nominal yang dipakai/diambil (rupiah bulat)")
+    note: str | None = None
+
+
+class ListGoalsArgs(BaseModel):
+    pass
+
+
+@_safe
+async def create_goal_tool(args: CreateGoalArgs, ctx: ToolContext) -> ToolResult:
+    goal, acc, cycles_rem, suggested = await sav_svc.create_goal(
+        ctx.session,
+        name=args.name,
+        target_amount=args.target_amount,
+        target_date=args.target_date,
+        account=args.account,
+        now=ctx.now,
+        source=ctx.source,
+    )
+    await ctx.session.commit()
+    card = render.goal_created_card(goal, acc.name, cycles_rem, suggested)
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=card,
+        message=card.text,
+        data={
+            "id": goal.id,
+            "name": goal.name,
+            "account": acc.name,
+            "target_amount": goal.target_amount,
+            "suggested_per_cycle": suggested,
+        },
+    )
+
+
+@_safe
+async def allocate_to_goal_tool(args: AllocateToGoalArgs, ctx: ToolContext) -> ToolResult:
+    goal, alloc, acc, new_total, achieved_now = await sav_svc.allocate_to_goal(
+        ctx.session,
+        goal=args.goal,
+        amount=args.amount,
+        note=args.note,
+        now=ctx.now,
+        source=ctx.source,
+    )
+    await ctx.session.commit()
+    card = render.goal_allocated_card(goal, alloc, acc.name, new_total, achieved_now)
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=card,
+        message=card.text,
+        data={
+            "goal_id": goal.id,
+            "allocation_id": alloc.id,
+            "allocated": new_total,
+            "target_amount": goal.target_amount,
+            "achieved": achieved_now,
+        },
+    )
+
+
+@_safe
+async def withdraw_from_goal_tool(args: WithdrawFromGoalArgs, ctx: ToolContext) -> ToolResult:
+    goal, alloc, acc, new_total = await sav_svc.withdraw_from_goal(
+        ctx.session,
+        goal=args.goal,
+        amount=args.amount,
+        note=args.note,
+        now=ctx.now,
+        source=ctx.source,
+    )
+    await ctx.session.commit()
+    card = render.goal_withdrawn_card(goal, alloc, acc.name, new_total)
+    return ToolResult(
+        ok=True,
+        terminal=True,
+        card=card,
+        message=card.text,
+        data={"goal_id": goal.id, "allocation_id": alloc.id, "allocated": new_total},
+    )
+
+
+@_safe
+async def list_goals_tool(args: ListGoalsArgs, ctx: ToolContext) -> ToolResult:
+    views = await sav_svc.list_goals(ctx.session, ctx.now)
+    text = render.goals_text(views)
+    return ToolResult(
+        ok=True,
+        message=text,
+        data={
+            "goals": [
+                {
+                    "id": v.id,
+                    "name": v.name,
+                    "account": v.account_name,
+                    "target_amount": v.target_amount,
+                    "allocated": v.allocated,
+                    "remaining": v.remaining,
+                    "pct": v.pct,
+                    "suggested_per_cycle": v.suggested_per_cycle,
+                    "estimated": v.estimated_label,
+                }
+                for v in views
+            ]
+        },
+    )
+
+
 TOOLS: list[Tool] = [
     Tool(
         "log_transactions",
@@ -644,5 +802,25 @@ TOOLS: list[Tool] = [
         "delete_recurring_rule",
         "Nonaktifkan aturan transaksi berulang berdasarkan ID.",
         DeleteRecurringRuleArgs, delete_recurring_rule_tool,
+    ),
+    Tool(
+        "create_goal",
+        "Buat target tabungan virtual di akun tertentu (mis. 'nabung buat laptop 15jt sampai Juni di seabank').",
+        CreateGoalArgs, create_goal_tool,
+    ),
+    Tool(
+        "allocate_to_goal",
+        "Sisihkan dana ke target tabungan (bukan transaksi, saldo akun tidak berubah).",
+        AllocateToGoalArgs, allocate_to_goal_tool,
+    ),
+    Tool(
+        "withdraw_from_goal",
+        "Pakai / kurangi dana dari target tabungan (bukan transaksi).",
+        WithdrawFromGoalArgs, withdraw_from_goal_tool,
+    ),
+    Tool(
+        "list_goals",
+        "Daftar target tabungan aktif: progres, saran per siklus, dan perkiraan tercapai.",
+        ListGoalsArgs, list_goals_tool,
     ),
 ]

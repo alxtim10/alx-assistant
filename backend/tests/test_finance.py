@@ -589,7 +589,7 @@ async def test_dod_month_cycle_and_opening_balance_cutoff(seeded_pg):
     bot, p = make_processor(seeded_pg, now=NOW)
     await p.handle_update(msg_update("/month", update_id=1))
     text = bot.sent[-1][0]
-    assert "Siklus 25 Nov - 24 Des" in text
+    assert "Siklus 25 Nov - 23 Des" in text
     assert "Rp70.000" in text  # 40k + 30k; 99k di 20 Nov tidak ikut
 
     # Saldo Mandiri hanya terpotong 30k (transaksi 20 Nov & 26 Nov sebelum opening_balance_at 1 Des)

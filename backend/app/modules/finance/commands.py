@@ -5,24 +5,27 @@ import uuid
 from sqlalchemy import select
 
 from app.core.audit.models import AuditLog
+from app.core.confirmations import service as confirmations_service
 from app.core.contracts import (
     CallbackContext,
     CallbackResult,
     CommandContext,
     Reply,
 )
+from app.modules.finance import advisor
 from app.modules.finance import m6
 from app.modules.finance import render
+from app.modules.finance import savings as sav_svc
 from app.modules.finance import service as svc
 from app.modules.finance.fmt import rupiah
-from app.modules.finance.models import Transaction
+from app.modules.finance.models import AdvisorNote, Transaction
 from app.modules.finance.periods import resolve_period
 
 # --------------------------------------------------------------------------- commands
 
 
 async def cmd_today(ctx: CommandContext) -> Reply:
-    period = resolve_period("today", ctx.now, await svc.get_payday(ctx.session))
+    period = resolve_period("today", ctx.now, await svc.get_cycle_calendar(ctx.session))
     _, rows = await svc.list_transactions(ctx.session, "today", ctx.now, limit=50)
     names = await render.load_names(ctx.session)
     spent = sum(t.amount for t in rows if t.type == "expense")
@@ -61,7 +64,21 @@ async def cmd_laporan(ctx: CommandContext) -> Reply:
 
 
 async def cmd_balance(ctx: CommandContext) -> Reply:
-    return Reply(render.balance_text(await svc.get_balances(ctx.session)))
+    rep = await svc.get_balances(ctx.session)
+    earmarks = await sav_svc.account_earmarks(ctx.session)
+    return Reply(render.balance_text(rep, earmarks))
+
+
+async def cmd_tabungan(ctx: CommandContext) -> Reply:
+    views = await sav_svc.list_goals(ctx.session, ctx.now)
+    return Reply(render.goals_text(views))
+
+
+async def cmd_saran(ctx: CommandContext) -> Reply:
+    note = await advisor.latest_advisor_note(ctx.session)
+    if note is None:
+        return Reply("Belum ada saran keuangan hari gajian yang tersimpan.")
+    return advisor.advisor_reply(note)
 
 
 async def cmd_cicilan(ctx: CommandContext) -> Reply:
@@ -81,18 +98,22 @@ COMMANDS = {
     "month": cmd_month,
     "balance": cmd_balance,
     "cicilan": cmd_cicilan,
+    "tabungan": cmd_tabungan,
     "rencana": cmd_rencana,
     "laporan": cmd_laporan,
+    "saran": cmd_saran,
     "undo": cmd_undo,
 }
 
 HELP_LINES = [
     "/today – transaksi hari ini",
     "/month – ringkasan siklus gajian berjalan + budget",
-    "/balance – saldo, utang, net worth",
+    "/balance – saldo, utang, net worth (+ tabungan tersisihkan)",
     "/cicilan – cicilan aktif + proyeksi",
+    "/tabungan – progres target tabungan & saran per siklus",
     "/rencana – rencana gajian siklus berjalan + realisasi",
     "/laporan – laporan siklus ini vs siklus lalu",
+    "/saran – saran keuangan hari gajian terakhir",
     "/undo – batalkan aksi terakhir",
 ]
 
@@ -244,10 +265,50 @@ async def _on_recurring_skip(ctx: CallbackContext) -> CallbackResult:
     )
 
 
+async def _on_undo_allocation(ctx: CallbackContext) -> CallbackResult:
+    alloc_id = int(ctx.parts[1])
+    label = await sav_svc.undo_allocation(ctx.session, alloc_id, source="telegram")
+    await ctx.session.commit()
+    return CallbackResult(
+        answer="Alokasi dibatalkan",
+        edit=Reply(f"↩️ Alokasi tabungan dibatalkan: {label}"),
+    )
+
+
+async def _on_advisor_apply(ctx: CallbackContext) -> CallbackResult:
+    note_id = int(ctx.parts[1])
+    note = await ctx.session.get(AdvisorNote, note_id)
+    if note is None:
+        return CallbackResult(answer="Saran tidak ditemukan")
+    req = advisor.build_apply_preview(note)
+    if req is None:
+        return CallbackResult(answer="Tidak ada alokasi otomatis pada saran ini")
+    _, card = await confirmations_service.create_pending(ctx.session, req, ctx.now)
+    await ctx.session.commit()
+    return CallbackResult(answer="Konfirmasi alokasi", send=card)
+
+
+async def _on_advisor_ask(ctx: CallbackContext) -> CallbackResult:
+    note_id = int(ctx.parts[1])
+    note = await ctx.session.get(AdvisorNote, note_id)
+    period = (note.data or {}).get("period_label", "") if note else ""
+    snippet = (note.content[:360] + "...") if note and len(note.content) > 360 else (note.content if note else "")
+    return CallbackResult(
+        answer="Balas pesan berikutnya",
+        send=Reply(
+            f"💬 Tanya lebih lanjut soal saran {period} [#saran:{note_id}]:\n{snippet}\n\nTulis pertanyaanmu:",
+            force_reply=True,
+        ),
+    )
+
+
 CALLBACK_ROUTES = {
     "u": _on_undo,
     "ui": _on_undo_installment,
+    "ua": _on_undo_allocation,
     "rskip": _on_recurring_skip,
+    "advok": _on_advisor_apply,
+    "advask": _on_advisor_ask,
     "e": _on_edit,
     "c": _on_category,
     "cc": _on_category_children,

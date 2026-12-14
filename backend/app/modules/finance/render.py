@@ -223,11 +223,23 @@ def summary_text(s: svc.Summary) -> str:
     return "\n".join(lines)
 
 
-def balance_text(rep: svc.BalanceReport) -> str:
+def balance_text(
+    rep: svc.BalanceReport, earmarks: dict[int, int] | None = None
+) -> str:
     if not rep.rows:
         return "Belum ada akun. Jalankan seed dulu."
+    em = earmarks or {}
     lines = ["💰 Saldo"]
-    lines += [f"• {r.name}  {rupiah(r.balance)}" for r in rep.rows]
+    for r in rep.rows:
+        alloc = em.get(r.account_id, 0)
+        if alloc > 0:
+            free = r.balance - alloc
+            lines.append(
+                f"• {r.name}  {rupiah(r.balance)} "
+                f"(tersisihkan {rupiah(alloc)} · bebas {rupiah(free)})"
+            )
+        else:
+            lines.append(f"• {r.name}  {rupiah(r.balance)}")
     lines += [
         "",
         f"Aset: {rupiah(rep.assets)}",
@@ -300,8 +312,10 @@ def cycle_plan_text(view: Any) -> str:
         f"• Cicilan jatuh tempo: -{rupiah(view.installments_due)}",
         f"• Transaksi berulang: -{rupiah(view.recurring_total)}",
         f"• Total budget: -{rupiah(view.budget_total)}",
-        f"Sisa bebas: {rupiah(view.free_amount)}",
     ]
+    if getattr(view, "savings_total", 0) > 0:
+        lines.append(f"• Target tabungan: -{rupiah(view.savings_total)}")
+    lines.append(f"Sisa bebas: {rupiah(view.free_amount)}")
     if view.spent_so_far or view.installments_paid_so_far:
         lines += [
             "",
@@ -378,3 +392,57 @@ def recurring_ask_card(rule: Any, acc_name: str, cat_name: str) -> Reply:
         "Berapa nominalnya bulan ini? (balas langsung nominalnya, atau tekan Lewati)"
     )
     return Reply(text, [[("⏭ Lewati", cb("rskip", rule.id))]])
+
+
+# --------------------------------------------------------------------------- M6.5 renderers
+
+
+def goals_text(views: list[Any]) -> str:
+    if not views:
+        return "Belum ada target tabungan. Buat dengan pesan seperti: 'nabung buat laptop 15jt sampai Juni di seabank'."
+    lines = ["🎯 Target tabungan"]
+    for g in views:
+        status_tag = " ✅ Tercapai!" if g.status == "achieved" else ""
+        lines.append(
+            f"• {g.name} ({g.account_name}){status_tag}\n"
+            f"  Progres: {rupiah(g.allocated)} / {rupiah(g.target_amount)} ({g.pct}%) · "
+            f"Tenggat: {d_mon_year(g.target_date)}"
+        )
+        if g.status != "achieved":
+            lines.append(
+                f"  Saran: {rupiah(g.suggested_per_cycle)}/siklus ({g.cycles_remaining} siklus) · "
+                f"Perkiraan tercapai: {g.estimated_label}"
+            )
+    return "\n".join(lines)
+
+
+def goal_created_card(goal: Any, acc_name: str, cycles_rem: int, suggested: int) -> Reply:
+    text = (
+        f"🎯 Target tabungan dibuat: {goal.name}\n"
+        f"Target: {rupiah(goal.target_amount)} · Akun: {acc_name}\n"
+        f"Tenggat: {d_mon_year(goal.target_date)} ({cycles_rem} siklus)\n"
+        f"Saran sisihkan: {rupiah(suggested)}/siklus"
+    )
+    return Reply(text)
+
+
+def goal_allocated_card(
+    goal: Any, alloc: Any, acc_name: str, new_total: int, achieved_now: bool
+) -> Reply:
+    pct = min(100, int(round((new_total / goal.target_amount) * 100))) if goal.target_amount else 100
+    lines = [
+        f"💰 Disisihkan {rupiah(alloc.amount)} untuk {goal.name} ({acc_name})",
+        f"Progres: {rupiah(new_total)} / {rupiah(goal.target_amount)} ({pct}%)",
+    ]
+    if achieved_now:
+        lines.append(f"🎉 Selamat! Target tabungan '{goal.name}' sudah tercapai!")
+    return Reply("\n".join(lines), [[("↩️ Undo", cb("ua", alloc.id))]])
+
+
+def goal_withdrawn_card(goal: Any, alloc: Any, acc_name: str, new_total: int) -> Reply:
+    pct = min(100, int(round((new_total / goal.target_amount) * 100))) if goal.target_amount else 0
+    lines = [
+        f"📤 Dipakai {rupiah(alloc.amount)} dari tabungan {goal.name} ({acc_name})",
+        f"Sisa tersisihkan: {rupiah(new_total)} / {rupiah(goal.target_amount)} ({pct}%)",
+    ]
+    return Reply("\n".join(lines), [[("↩️ Undo", cb("ua", alloc.id))]])

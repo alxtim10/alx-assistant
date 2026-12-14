@@ -13,12 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.models import record
 from app.core.auth.service import get_db
+from app.modules.finance import advisor
 from app.modules.finance import m6
+from app.modules.finance import savings as sav_svc
 from app.modules.finance import service as svc
 from app.modules.finance.fmt import TZ, d_mon_year, mon_year
 from app.modules.finance.models import (
     ACCOUNT_TYPES,
     Account,
+    AdvisorNote,
     Budget,
     Category,
     Holding,
@@ -179,7 +182,7 @@ async def list_transactions_api(
 ) -> dict[str, Any]:
     now = _now()
     try:
-        per = resolve_period(period, now, await svc.get_payday(session))
+        per = resolve_period(period, now, await svc.get_cycle_calendar(session))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -379,6 +382,7 @@ async def list_accounts_api(session: AsyncSession = Depends(get_db)) -> dict[str
     accounts = await svc.load_accounts(session, active_only=False)
     rep = await svc.get_balances(session)
     bal_map = {r.account_id: r.balance for r in rep.rows}
+    earmarks = await sav_svc.account_earmarks(session)
     holdings = (await session.scalars(select(Holding).order_by(Holding.account_id, Holding.asset))).all()
     h_map: dict[int, list[dict[str, Any]]] = {}
     for h in holdings:
@@ -387,6 +391,8 @@ async def list_accounts_api(session: AsyncSession = Depends(get_db)) -> dict[str
 
     items = []
     for a in accounts:
+        bal = bal_map.get(a.id) if (a.track_balance and a.is_active) else None
+        alloc = earmarks.get(a.id, 0) if bal is not None else 0
         items.append(
             {
                 "id": a.id,
@@ -401,7 +407,9 @@ async def list_accounts_api(session: AsyncSession = Depends(get_db)) -> dict[str
                 "credit_limit": a.credit_limit,
                 "statement_day": a.statement_day,
                 "due_day": a.due_day,
-                "balance": bal_map.get(a.id) if (a.track_balance and a.is_active) else None,
+                "balance": bal,
+                "allocated": alloc,
+                "free_balance": (bal - alloc) if bal is not None else None,
                 "holdings": h_map.get(a.id, []),
             }
         )
@@ -1047,3 +1055,213 @@ async def reports_api(
     return await m6.build_cycle_report(
         session, _now(), cycle_offset=cycle_offset, account_id=account_id
     )
+
+
+# --------------------------------------------------------------------------- M6.5: Savings Goals
+
+
+class GoalCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    target_amount: int = Field(gt=0)
+    target_date: date
+    account_id: int
+
+
+class GoalAllocateBody(BaseModel):
+    kind: Literal["allocate", "withdraw"] = "allocate"
+    amount: int = Field(gt=0)
+    note: str | None = None
+
+
+@router.get("/goals")
+async def list_goals_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    now = _now()
+    views = await sav_svc.list_goals(session, now)
+    rep = await svc.get_balances(session)
+    earmarks = await sav_svc.account_earmarks(session)
+    return {
+        "items": [
+            {
+                "id": g.id,
+                "name": g.name,
+                "target_amount": g.target_amount,
+                "target_date": g.target_date.isoformat(),
+                "target_date_label": d_mon_year(g.target_date),
+                "account_id": g.account_id,
+                "account_name": g.account_name,
+                "status": g.status,
+                "allocated": g.allocated,
+                "remaining": g.remaining,
+                "pct": g.pct,
+                "cycles_remaining": g.cycles_remaining,
+                "suggested_per_cycle": g.suggested_per_cycle,
+                "avg_per_cycle": g.avg_per_cycle,
+                "estimated_label": g.estimated_label,
+            }
+            for g in views
+        ],
+        "accounts_breakdown": [
+            {
+                "id": r.account_id,
+                "name": r.name,
+                "type": r.type,
+                "balance": r.balance,
+                "allocated": earmarks.get(r.account_id, 0),
+                "free_balance": r.balance - earmarks.get(r.account_id, 0),
+            }
+            for r in rep.rows
+        ],
+    }
+
+
+@router.post("/goals")
+async def create_goal_api(
+    body: GoalCreateBody, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    acc = await session.get(Account, body.account_id)
+    if acc is None:
+        raise HTTPException(status_code=404, detail="Akun tidak ditemukan")
+    try:
+        goal, acc_row, cycles_rem, suggested = await sav_svc.create_goal(
+            session,
+            name=body.name,
+            target_amount=body.target_amount,
+            target_date=body.target_date,
+            account=acc.name,
+            now=_now(),
+            source="dashboard",
+        )
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {
+        "id": goal.id,
+        "name": goal.name,
+        "account_name": acc_row.name,
+        "cycles_remaining": cycles_rem,
+        "suggested_per_cycle": suggested,
+    }
+
+
+@router.post("/goals/{goal_id}/allocate")
+async def allocate_goal_api(
+    goal_id: int, body: GoalAllocateBody, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    now = _now()
+    try:
+        if body.kind == "withdraw":
+            goal, alloc, _, new_total = await sav_svc.withdraw_from_goal(
+                session, goal=goal_id, amount=body.amount, note=body.note, now=now, source="dashboard"
+            )
+            achieved_now = False
+        else:
+            goal, alloc, _, new_total, achieved_now = await sav_svc.allocate_to_goal(
+                session, goal=goal_id, amount=body.amount, note=body.note, now=now, source="dashboard"
+            )
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {
+        "goal_id": goal.id,
+        "allocation_id": alloc.id,
+        "allocated": new_total,
+        "target_amount": goal.target_amount,
+        "status": goal.status,
+        "achieved_now": achieved_now,
+    }
+
+
+@router.delete("/goals/{goal_id}")
+async def delete_goal_api(goal_id: int, session: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    try:
+        await sav_svc.cancel_goal(session, goal_id, source="dashboard")
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {"ok": True}
+
+
+@router.get("/goals/{goal_id}/allocations")
+async def goal_allocations_api(
+    goal_id: int, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    return {"items": await sav_svc.goal_allocations_history(session, goal_id)}
+
+
+# --------------------------------------------------------------------------- M6.5: Holiday Overrides
+
+
+class HolidayOverrideBody(BaseModel):
+    date: date
+    note: str = Field("Cuti bersama", min_length=1, max_length=160)
+
+
+@router.get("/holidays")
+async def list_holidays_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    rows = await svc.list_holiday_overrides(session)
+    return {
+        "items": [
+            {"id": r.id, "date": r.date.isoformat(), "date_label": d_mon_year(r.date), "note": r.note}
+            for r in rows
+        ]
+    }
+
+
+@router.post("/holidays")
+async def add_holiday_api(
+    body: HolidayOverrideBody, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    row = await svc.add_holiday_override(session, body.date, body.note, source="dashboard")
+    await session.commit()
+    return {"id": row.id, "date": row.date.isoformat(), "note": row.note}
+
+
+@router.delete("/holidays/{override_id}")
+async def delete_holiday_api(
+    override_id: int, session: AsyncSession = Depends(get_db)
+) -> dict[str, bool]:
+    try:
+        await svc.delete_holiday_override(session, override_id, source="dashboard")
+        await session.commit()
+    except svc.FinanceError as exc:
+        await session.rollback()
+        raise _http_err(exc) from None
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- M6.5: Payday Advisor
+
+
+@router.get("/advisor")
+async def list_advisor_api(session: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    notes = await advisor.list_advisor_notes(session, limit=12)
+    return {
+        "items": [
+            {
+                "id": n.id,
+                "cycle_start": n.cycle_start.isoformat(),
+                "content": n.content,
+                "data": n.data,
+                "proposal": n.proposal,
+                "model": n.model,
+                "tokens": n.tokens,
+                "created_at": n.created_at.isoformat() if n.created_at else None,
+            }
+            for n in notes
+        ]
+    }
+
+
+@router.post("/advisor/apply/{note_id}")
+async def apply_advisor_api(
+    note_id: int, session: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    note = await session.get(AdvisorNote, note_id)
+    if note is None:
+        raise HTTPException(status_code=404, detail="Catatan saran tidak ditemukan")
+    reply = await advisor._exec_apply_advisor(session, {"note_id": note_id}, _now())
+    await session.commit()
+    return {"ok": True, "message": reply.text}
