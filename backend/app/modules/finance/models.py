@@ -137,6 +137,9 @@ class InstallmentPlan(Base):
     pay_from_account_id: Mapped[int | None] = mapped_column(
         ForeignKey("accounts.id"), nullable=True
     )
+    source_txn_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transactions.id"), nullable=True
+    )
 
     __table_args__ = (
         UniqueConstraint("account_id", "description", name="uq_installment_plans_key"),
@@ -199,4 +202,67 @@ class Holding(Base):
     __table_args__ = (
         UniqueConstraint("account_id", "asset", name="uq_holdings_account_asset"),
         CheckConstraint("quantity >= 0", name="ck_holdings_quantity_nonneg"),
+    )
+
+
+class Budget(Base):
+    """Budget pengeluaran per siklus gajian per kategori (boleh kategori induk)."""
+
+    __tablename__ = "budgets"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"), unique=True)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    warned_80_cycle: Mapped[date | None] = mapped_column(Date, nullable=True)
+    warned_100_cycle: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (CheckConstraint("amount > 0", name="ck_budgets_amount_positive"),)
+
+
+class CyclePlan(Base):
+    """Snapshot rencana gajian per siklus (cycle_start = tanggal mulai siklus)."""
+
+    __tablename__ = "cycle_plans"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    cycle_start: Mapped[date] = mapped_column(Date, unique=True)
+    income_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    installments_due: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    recurring_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    budget_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    free_amount: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class RecurringRule(Base):
+    """Aturan transaksi berulang bulanan (langganan, tagihan rutin, dll)."""
+
+    __tablename__ = "recurring_rules"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    description: Mapped[str] = mapped_column(String(160))
+    merchant: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    amount: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    day_of_month: Mapped[int] = mapped_column(SmallInteger)
+    ask_amount: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    last_triggered_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("day_of_month BETWEEN 1 AND 31", name="ck_recurring_day_of_month"),
+        CheckConstraint("amount IS NULL OR amount > 0", name="ck_recurring_amount_positive"),
     )
