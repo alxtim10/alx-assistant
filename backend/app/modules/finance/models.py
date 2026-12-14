@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
@@ -235,6 +236,7 @@ class CyclePlan(Base):
     installments_due: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     recurring_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     budget_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    savings_total: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     free_amount: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -266,3 +268,70 @@ class RecurringRule(Base):
         CheckConstraint("day_of_month BETWEEN 1 AND 31", name="ck_recurring_day_of_month"),
         CheckConstraint("amount IS NULL OR amount > 0", name="ck_recurring_amount_positive"),
     )
+
+
+class HolidayOverride(Base):
+    """Override tanggal libur/cuti bersama manual untuk hari gajian efektif (M6.5)."""
+
+    __tablename__ = "holiday_overrides"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    date: Mapped[date] = mapped_column(Date, unique=True)
+    note: Mapped[str] = mapped_column(String(160), default="Cuti bersama", server_default="Cuti bersama")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SavingsGoal(Base):
+    """Target tabungan virtual di akun yang sudah ada (M6.5). Bukan transaksi."""
+
+    __tablename__ = "savings_goals"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120))
+    target_amount: Mapped[int] = mapped_column(BigInteger)
+    target_date: Mapped[date] = mapped_column(Date)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("target_amount > 0", name="ck_savings_goals_target_positive"),
+        CheckConstraint("status IN ('active','achieved','cancelled')", name="ck_savings_goals_status"),
+    )
+
+
+class GoalAllocation(Base):
+    """Riwayat sisihkan/pakai dana target tabungan (M6.5). Bukan transaksi."""
+
+    __tablename__ = "goal_allocations"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("savings_goals.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(12))  # allocate | withdraw
+    amount: Mapped[int] = mapped_column(BigInteger)
+    date: Mapped[date] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('allocate','withdraw')", name="ck_goal_allocations_kind"),
+        CheckConstraint("amount > 0", name="ck_goal_allocations_amount_positive"),
+    )
+
+
+class AdvisorNote(Base):
+    """Saran keuangan hari gajian per siklus (M6.5)."""
+
+    __tablename__ = "advisor_notes"
+
+    id: Mapped[int] = mapped_column(PK, primary_key=True, autoincrement=True)
+    cycle_start: Mapped[date] = mapped_column(Date, unique=True)
+    content: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    proposal: Mapped[dict] = mapped_column(JSON, default=dict)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

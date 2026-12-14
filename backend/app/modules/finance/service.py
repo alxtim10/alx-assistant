@@ -21,12 +21,13 @@ from app.modules.finance.models import (
     Category,
     FinanceSetting,
     Holding,
+    HolidayOverride,
     InstallmentPlan,
     InstallmentSchedule,
     MerchantRule,
     Transaction,
 )
-from app.modules.finance.periods import Period, resolve_period
+from app.modules.finance.periods import PaydayCalendar, Period, resolve_period
 
 MODULE = "finance"
 DEFAULT_PAYDAY = 25
@@ -56,6 +57,57 @@ async def set_setting(session: AsyncSession, key: str, value: str) -> None:
 async def get_payday(session: AsyncSession) -> int:
     v = await get_setting(session, "payday_day")
     return int(v) if v else DEFAULT_PAYDAY
+
+
+async def list_holiday_overrides(session: AsyncSession) -> list[HolidayOverride]:
+    return list(
+        (await session.scalars(select(HolidayOverride).order_by(HolidayOverride.date))).all()
+    )
+
+
+async def add_holiday_override(
+    session: AsyncSession, d: date, note: str = "Cuti bersama", *, source: str = "dashboard"
+) -> HolidayOverride:
+    row = await session.scalar(select(HolidayOverride).where(HolidayOverride.date == d))
+    clean_note = note.strip() or "Cuti bersama"
+    if row is None:
+        row = HolidayOverride(date=d, note=clean_note)
+        session.add(row)
+        await session.flush()
+        await record(
+            session, module=MODULE, action="create", entity="holiday_override",
+            entity_id=row.id, snapshot={"date": d.isoformat(), "note": clean_note},
+            source=source, batch_id=uuid.uuid4(),
+        )
+    else:
+        before = {"date": row.date.isoformat(), "note": row.note}
+        row.note = clean_note
+        await session.flush()
+        await record(
+            session, module=MODULE, action="update", entity="holiday_override",
+            entity_id=row.id, snapshot=before, source=source, batch_id=uuid.uuid4(),
+        )
+    return row
+
+
+async def delete_holiday_override(
+    session: AsyncSession, override_id: int, *, source: str = "dashboard"
+) -> None:
+    row = await session.get(HolidayOverride, override_id)
+    if row is None:
+        raise FinanceError("tanggal override tidak ditemukan")
+    before = {"date": row.date.isoformat(), "note": row.note}
+    await session.delete(row)
+    await record(
+        session, module=MODULE, action="delete", entity="holiday_override",
+        entity_id=override_id, snapshot=before, source=source, batch_id=uuid.uuid4(),
+    )
+
+
+async def get_cycle_calendar(session: AsyncSession) -> PaydayCalendar:
+    payday_day = await get_payday(session)
+    overrides = (await session.scalars(select(HolidayOverride.date))).all()
+    return PaydayCalendar(payday_day=payday_day, extra_holidays=frozenset(overrides))
 
 
 # --------------------------------------------------------------------------- lookups
@@ -627,7 +679,7 @@ async def summarize(
     group_by: str = "parent_category",
 ) -> Summary:
     try:
-        period = resolve_period(period_spec, now, await get_payday(session))
+        period = resolve_period(period_spec, now, await get_cycle_calendar(session))
     except ValueError as exc:
         raise FinanceError(str(exc)) from exc
     cats = await load_categories(session)
@@ -676,7 +728,7 @@ async def list_transactions(
     limit: int = 20,
 ) -> tuple[Period, list[Transaction]]:
     try:
-        period = resolve_period(period_spec, now, await get_payday(session))
+        period = resolve_period(period_spec, now, await get_cycle_calendar(session))
     except ValueError as exc:
         raise FinanceError(str(exc)) from exc
     cats = await load_categories(session)
@@ -811,7 +863,7 @@ async def preview_bulk_delete(
     text_query: str | None = None,
 ) -> BulkDeletePreview:
     try:
-        period = resolve_period(period_spec, now, await get_payday(session))
+        period = resolve_period(period_spec, now, await get_cycle_calendar(session))
     except ValueError as exc:
         raise FinanceError(str(exc)) from exc
     cats = await load_categories(session)
